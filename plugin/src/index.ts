@@ -26,6 +26,7 @@ import {NavigationPreferences,ORDER_KEY} from './navigation-order';
 import Reader from '../../modules/reader/src/index.js';
 import Rss from '../../modules/rss/src/index';
 import {migrateModules} from '../../shared/storage-migration';
+import {protectLocalData} from '../../shared/light-sync.js';
 const KEY = 'settings.json';
 const ATTRS = ['data-sv-theme', 'data-style', 'data-typography', 'data-inl', 'data-colored-headings', 'data-colored-tree', 'data-colored-tabs'];
 export default class YZCPlugin extends Plugin {
@@ -62,7 +63,10 @@ export default class YZCPlugin extends Plugin {
   async onload(): Promise<void> {
     const languages=(window as unknown as {siyuan?:{languages?:{kernel?:Record<string,string>}}}).siyuan?.languages;
     this.toast=new SsdToastAdapter(document,languages?.kernel?.['278']);
-    try { await migrateModules(this.migration.signal); }
+    try {
+      await protectLocalData(this.migration.signal);
+      await migrateModules(this.migration.signal);
+    }
     catch (error) {
       if (!this.disposed) { this.report(new Error(`配置迁移未完成，请检查旧配置后重新启用插件：${error instanceof Error ? error.message : String(error)}`)); this.onunload(); }
       return;

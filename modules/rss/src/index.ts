@@ -1,4 +1,6 @@
 import {getActiveTab,getAllTabs,openTab,showMessage,type Custom} from 'siyuan';
+import {localDeviceID} from '../../../shared/light-sync.js';
+import {ReadingSync} from './reading-sync';
 import {Repository} from './storage';
 import {kernelClient,RemoteClient,pluginDataIO} from './kernel';
 import {ImageCache} from './cache';
@@ -46,7 +48,8 @@ export default class YzcRss extends ModuleContext {
       destroy(){if(self.tab===this){self.tab=undefined;self.view?.detach();self.updateCounter();}},
       resize(){self.view?.syncHost();},
     });
-    this.repo=new Repository(pluginDataIO(this.stop.signal));
+    const device=await localDeviceID(this.stop.signal);
+    this.repo=new Repository(pluginDataIO(this.stop.signal),new ReadingSync(device,this.stop.signal));
     try{await this.repo.load();}catch(error){this.report(error);return;}
     if(this.closed)return;
     const api=kernelClient(this.stop.signal),remote=new RemoteClient(api);

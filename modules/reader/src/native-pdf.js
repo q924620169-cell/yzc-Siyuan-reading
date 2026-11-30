@@ -38,6 +38,7 @@ export class NativePDF{
    this.unmount();
    this.restoreScan?.();
    this.pdf.eventBus.off('scalechanging',this.onScale);
+   this.pdf.eventBus.off('updateviewarea',this.onPosition);
    this.pdf=undefined;this.onScale=undefined;this.initialized=false;
   }
   if(!this.pdf&&pdf?.eventBus&&pdf.pdfViewer){
@@ -47,6 +48,16 @@ export class NativePDF{
      this.options.zoomChanged(pdf.pdfViewer.currentScaleValue);
    };
    pdf.eventBus.on('scalechanging',this.onScale);
+   this.onPosition=event=>{
+    const location=event.location;
+    if(!this.initialized||!this.active||this.restoringPosition||!Number.isInteger(location?.pageNumber))return;
+    const count=pdf.pdfViewer.pagesCount;
+    this.options.positionChanged({
+     page:location.pageNumber,left:location.left,top:location.top,
+     fraction:count>1?(location.pageNumber-1)/(count-1):0,
+    });
+   };
+   pdf.eventBus.on('updateviewarea',this.onPosition);
   }
   const ready=pdf?.isInitialViewSet&&!this.tab.model.element?.hasAttribute('data-loading');
   if(active&&ready){
@@ -55,6 +66,15 @@ export class NativePDF{
     this.applyingZoom=true;
     pdf.pdfViewer.currentScaleValue=this.options.zoom.mode==='percent'?this.options.zoom.scale:this.options.zoom.mode;
     this.applyingZoom=false;
+    const saved=this.options.position;
+    if(saved?.page&&saved.page<=pdf.pdfViewer.pagesCount){
+     this.restoringPosition=true;
+     pdf.pdfViewer.scrollPageIntoView({
+      pageNumber:saved.page,
+      destArray:[null,{name:'XYZ'},saved.left||0,saved.top??null,null],
+     });
+     requestAnimationFrame(()=>{this.restoringPosition=false;});
+    }
    }
    const mounted=this.mounted;
    this.mount();
@@ -171,6 +191,7 @@ export class NativePDF{
   this.active=false;this.unmount();this.stop.abort();
   this.restoreScan?.();this.restoreScan=undefined;
   if(this.onScale)this.pdf.eventBus.off('scalechanging',this.onScale);
+  if(this.onPosition)this.pdf.eventBus.off('updateviewarea',this.onPosition);
   this.onScale=undefined;
  }
 }

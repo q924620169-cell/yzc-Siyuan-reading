@@ -28,10 +28,13 @@ export function spinRefresh(button) {
 const folds = new WeakMap();
 
 /** Small in-flow disclosures start from their current rendered state when reversed. */
-export function foldContent(panel, open, { expose = () => {}, settle = () => {}, maxHeight = Infinity } = {}) {
+export function foldContent(panel, open, { expose = () => {}, settle = () => {}, maxHeight = Infinity, tree = false } = {}) {
   const view = panel.ownerDocument.defaultView;
-  const from = panel.hidden ? 0 : panel.getBoundingClientRect().height;
-  const opacity = from ? view.getComputedStyle(panel).opacity : 0;
+  const height = panel.hidden ? 0 : panel.getBoundingClientRect().height;
+  const from = tree ? Math.min(height, maxHeight) : height;
+  const style = from ? view.getComputedStyle(panel) : undefined;
+  const opacity = style?.opacity ?? 0;
+  const transform = style?.transform ?? 'translateY(-2px)';
   folds.get(panel)?.cancel();
   folds.delete(panel);
   expose();
@@ -41,17 +44,32 @@ export function foldContent(panel, open, { expose = () => {}, settle = () => {},
   const to = open ? full : 0;
   const finish = () => { panel.hidden = !open; settle(); };
   // Large trees or relation lists settle in one layout, without animating every row.
-  if (from === to || Math.max(from, to) > 420) { finish(); return; }
-  const animation = playMotion(panel, [
+  if (from === to || !tree && Math.max(from, to) > 420) { finish(); return; }
+  const frames = tree ? treeBranchFrames(from, to, opacity, transform, open) : [
     { height: `${from}px`, opacity }, { height: `${to}px`, opacity: open ? 1 : 0 },
-  ], motion.fold);
+  ];
+  const animation = playMotion(panel, frames, tree ? {...motion.fold, fill:'both'} : motion.fold);
   if (!animation) { finish(); return; }
+  if (tree) animation.currentTime = 0;
   folds.set(panel, animation);
   void animation.finished.then(() => {
     if (folds.get(panel) !== animation) return;
     folds.delete(panel);
     finish();
+    if (tree) animation.cancel();
   }, () => {});
+}
+
+export function treeBranchFrames(from, to, opacity, transform, opening) {
+  return [
+    {height: `${from}px`, opacity, transform},
+    {height: `${to}px`, opacity: opening ? 1 : 0, transform: opening ? 'none' : 'translateY(-2px)'},
+  ];
+}
+
+/** Only animate the space a visible branch can occupy. The offscreen tail settles with it. */
+export function foldTreeBranch(panel, open, viewport, options = {}) {
+  return foldContent(panel, open, {...options, tree:true, maxHeight:Math.max(1, viewport.clientHeight || 420)});
 }
 
 export function revealContent(node) {

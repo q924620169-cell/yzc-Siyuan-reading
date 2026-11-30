@@ -20,7 +20,7 @@ test('unified plugin mounts on Default Light without a theme; host theme changes
     addTopBar({element}:any){element.id='yzc-test';doc.querySelector('#toolbar')!.append(element);return element;}
     removeTopBar(){doc.querySelector('#yzc-test')?.remove();}
   }
-  const output=await build({entryPoints:['plugin/src/index.ts'],bundle:true,format:'cjs',platform:'node',external:['siyuan'],write:false,plugins:[{name:'module-lifecycle-fixture',setup(b){b.onLoad({filter:/modules[\\/](reader|rss)[\\/]src[\\/]index\.(js|ts)$/},()=>({contents:'export default class Module { async onload(){} onLayoutReady(){} async onDataChanged(){} onunload(){} }',loader:'js'}));b.onLoad({filter:/shared[\\/]storage-migration\.ts$/},()=>({contents:'export async function migrateModules(){}',loader:'js'}));}}]});
+  const output=await build({entryPoints:['plugin/src/index.ts'],bundle:true,format:'cjs',platform:'node',external:['siyuan'],write:false,plugins:[{name:'module-lifecycle-fixture',setup(b){b.onLoad({filter:/modules[\\/](reader|rss)[\\/]src[\\/]index\.(js|ts)$/},()=>({contents:'export default class Module { async onload(){} onLayoutReady(){} async onDataChanged(){} onunload(){} }',loader:'js'}));b.onLoad({filter:/shared[\\/]light-sync\.js$/},()=>({contents:'export async function protectLocalData(){}',loader:'js'}));b.onLoad({filter:/shared[\\/]storage-migration\.ts$/},()=>({contents:'export async function migrateModules(){}',loader:'js'}));}}]});
   const mod={exports:{} as any};const errors:unknown[]=[];
   const win=dom.window;
   runInNewContext(output.outputFiles[0].text,{module:mod,exports:mod.exports,document:doc,window:win,

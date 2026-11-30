@@ -1,5 +1,5 @@
 import {allFilter,filterArticles,sourceGroups,inGroup,sourceIdsFor,groupSelection,chineseDate,displayIdentity,type Article,type ArticleBody,type Filter} from '../model';
-import {dismissContent,foldContent,revealContent,spinRefresh} from '../../../../shared/motion.js';
+import {dismissContent,foldTreeBranch,revealContent,spinRefresh} from '../../../../shared/motion.js';
 import {safeHtml} from '../content';
 import type {Repository} from '../storage';
 import type {RssService} from '../service';
@@ -14,7 +14,7 @@ import {translatedContent,type TranslationService,type TranslationResult} from '
 interface Options {repo:Repository;service:RssService;cache:ImageCache;inbox:Inbox;translation?:TranslationService;bridge:()=>InlBridge|undefined;message:(text:string,error?:boolean)=>void;reschedule:()=>void}
 interface Position {top:number;anchor?:string;offset?:number}
 interface ReadingState {list:Position;page:number;article?:string;reader:number}
-type Card=HTMLElement & {loadPreview?:()=>void;imageToken?:number;wanted?:string;started?:boolean;actionKey?:string};
+type Card=HTMLElement & {loadPreview?:()=>void;imageToken?:number;wanted?:string;started?:boolean};
 export class RssView {
   private typography=new HostTypography();
   readonly sidebar=el('aside','rss-sidebar');
@@ -35,7 +35,7 @@ export class RssView {
   constructor(private options:Options){
     this.observedIds=new Set(options.repo.state.articles.map(a=>a.id));
     this.unsubscribe=options.repo.subscribe(()=>{
-      const s=options.repo.state,signature=JSON.stringify([this.navigationSignature(),s.articles.map(a=>[a.id,a.title,a.summary,a.author,a.published,a.tags,a.cover,a.previewCover,a.later]),s.imports,s.history.map(h=>[h.articleId,h.openedAt])]);if(signature===this.signature)return;
+      const s=options.repo.state,signature=JSON.stringify([this.navigationSignature(),s.articles.map(a=>[a.id,a.title,a.summary,a.author,a.published,a.tags,a.cover,a.previewCover,a.later]),s.imports,s.history.map(h=>[h.articleId,h.openedAt]),s.sharedArticles]);if(signature===this.signature)return;
       const ids=new Set(s.articles.map(a=>a.id));
       if(this.content?.querySelector('.rss-card')&&this.screen==='list'&&!['later','history'].includes(this.filter.mode)){
         for(const article of s.articles)if(!this.observedIds.has(article.id))this.pendingIds.add(article.id);
@@ -44,7 +44,11 @@ export class RssView {
       this.observedIds=ids;
       this.signature=signature;if(this.navigationSignature()!==this.sidebarSignature)this.renderSidebar();
       if(this.screen==='list')this.renderList(true);
-      else if(this.selected&&this.body){const a=this.scroll?.querySelector('.rss-reader-info .rss-article-actions');a?.replaceWith(this.actions(this.selected,true));this.updateReaderTags();}
+      else if(this.selected&&this.body){
+        const group=this.scroll?.querySelector<HTMLElement>('.rss-reader-info .rss-article-actions');
+        if(group)this.patchActions(group,this.live(this.selected.id)??this.selected,true);
+        this.updateReaderTags();
+      }
     });this.unsubscribeTranslation=options.translation?.subscribe(id=>{const article=this.live(id),node=this.cardNodes.get(id);if(article&&node)this.patchCard(node,article);if(this.selected?.id===id)this.updateReaderTitle();})??(()=>{});this.unsubscribeRefresh=options.service.subscribeRefresh(()=>this.updateActivity());this.renderSidebar();
   }
   attach(host:HTMLElement):void{
@@ -105,7 +109,7 @@ export class RssView {
     this.sidebarSignature=this.navigationSignature();
     const s=this.options.repo.state,activeSources=s.sources.filter(source=>!source.paused),nav=this.sidebar,top=nav.scrollTop;nav.replaceChildren();
     const body=el('div','rss-nav-content'),browse=el('nav','rss-browse-nav');nav.append(body);body.append(browse);
-    for(const [mode,label,asset] of [['all','全部文章','all-articles'],['later','稍后看','later-nav'],['history','观看历史','history']] as const){const b=button('',()=>this.navigate({...allFilter(),mode,tags:mode==='history'?[]:[...this.filter.tags]}),'rss-nav-item rss-browse-item'),slot=el('span','rss-nav-icon');slot.setAttribute('aria-hidden','true');slot.append(rssIcon(asset));b.append(slot,el('span','',label));b.setAttribute('aria-current',String(this.filter.mode===mode&&!this.draft));browse.append(b);}
+    for(const [mode,label,asset] of [['all','全部文章','all-articles'],['later','稍后看','later-nav'],['history','阅读历史','history']] as const){const b=button('',()=>this.navigate({...allFilter(),mode,tags:mode==='history'?[]:[...this.filter.tags]}),'rss-nav-item rss-browse-item'),slot=el('span','rss-nav-icon');slot.setAttribute('aria-hidden','true');slot.append(rssIcon(asset));b.append(slot,el('span','',label));b.setAttribute('aria-current',String(this.filter.mode===mode&&!this.draft));browse.append(b);}
     const sourcesHead=el('div','rss-nav-section');
     if(this.draft){sourcesHead.append(button('取消自选',()=>{this.draft=undefined;this.collapsed=this.beforeCollapsed??this.collapsed;this.beforeCollapsed=undefined;this.renderSidebar();},'rss-text-button'),button('完成筛选',()=>{const draft=this.draft!;this.beforeCollapsed=undefined;this.select(draft);},'rss-text-button'));body.append(sourcesHead);}
     else{sourcesHead.append(el('span','rss-nav-label','来源 / 作者'));if(activeSources.length)sourcesHead.append(button('自选',()=>{this.beforeCollapsed=new Set(this.collapsed);this.draft={mode:'custom',sourceIds:sourceIdsFor(this.filter,activeSources),tags:[...this.filter.tags]};this.renderSidebar();},'rss-text-button'));body.append(sourcesHead);}
@@ -123,7 +127,7 @@ export class RssView {
       const expand=(opening:boolean)=>{
         if(opening===expanded())return;
         if(opening)this.collapsed.delete(group);else this.collapsed.add(group);
-        foldContent(children,opening);updateToggle();
+        foldTreeBranch(children,opening,nav);updateToggle();
       };
       const toggle=button('',()=>expand(!expanded()),'rss-group-toggle');toggle.append(rssIcon('chevron'));updateToggle();
       row.onkeydown=event=>{
@@ -163,7 +167,7 @@ export class RssView {
       b.classList.add('rss-tag');b.setAttribute('aria-current',String(selected));if(selected){b.classList.add('rss-tag-selected');if(tag===ordered[0])b.classList.add('rss-tag-first');if(tag===ordered[selectedTags.filter(t=>s.tags.includes(t)).length-1])b.classList.add('rss-tag-last');}tags.append(b);
     }nav.scrollTop=top;
   }
-  private heading():string{if(this.filter.mode==='history')return '观看历史';if(this.filter.mode==='all')return '全部文章';if(this.filter.mode==='later')return '稍后看';if(this.filter.mode==='group')return this.filter.value??'来源分组';if(this.filter.mode==='source')return this.options.repo.state.sources.find(s=>s.id===this.filter.value)?.title??'来源';return '文章';}
+  private heading():string{if(this.filter.mode==='history')return '阅读历史';if(this.filter.mode==='all')return '全部文章';if(this.filter.mode==='later')return '稍后看';if(this.filter.mode==='group')return this.filter.value??'来源分组';if(this.filter.mode==='source')return this.options.repo.state.sources.find(s=>s.id===this.filter.value)?.title??'来源';return '文章';}
   private observer():IntersectionObserver{
     if(!this.imageObserver)this.imageObserver=new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){this.imageObserver?.unobserve(entry.target);(entry.target as Card).loadPreview?.();}},{root:this.scroll,rootMargin:'250px'});
     return this.imageObserver;
@@ -188,7 +192,7 @@ export class RssView {
       arrivals.textContent=`有 ${count} 篇新文章`;
     }else arrivals?.closest('.rss-arrivals-slot')?.remove();
     this.page=Math.min(this.page,Math.max(0,Math.ceil(articles.length/50)-1));
-    let empty=host.querySelector('.rss-empty');if(articles.length)empty?.remove();else{if(!empty){empty=el('div','rss-empty');host.append(empty);}const recent=this.filter.mode==='history';empty.replaceChildren(el('h2','',recent?'暂无观看历史':this.options.repo.state.sources.length?'这里还没有文章':'从喜欢的来源开始'),el('p','rss-muted',recent?'打开文章后会自动记录最近阅读的20篇文章。':this.options.repo.state.sources.length?'尝试调整来源、标签，或刷新订阅。':'添加 RSS / Atom 地址，或导入已有 OPML 订阅。'));if(!recent&&!this.options.repo.state.sources.length)empty.append(button('添加订阅',()=>this.settings()));}
+    let empty=host.querySelector('.rss-empty');if(articles.length)empty?.remove();else{if(!empty){empty=el('div','rss-empty');host.append(empty);}const recent=this.filter.mode==='history';empty.replaceChildren(el('h2','',recent?'暂无阅读历史':this.options.repo.state.sources.length?'这里还没有文章':'从喜欢的来源开始'),el('p','rss-muted',recent?'打开文章后会自动记录最近阅读的20篇文章。':this.options.repo.state.sources.length?'尝试调整来源、标签，或刷新订阅。':'添加 RSS / Atom 地址，或导入已有 OPML 订阅。'));if(!recent&&!this.options.repo.state.sources.length)empty.append(button('添加订阅',()=>this.settings()));}
     const visible=articles.slice(this.page*50,this.page*50+50),ids=new Set(visible.map(a=>a.id));this.options.translation?.ensureHeaders(visible);if(this.filter.mode==='later')this.options.translation?.resumeLater();
     for(const child of [...cards.children])if(!ids.has((child as HTMLElement).dataset.articleId!)){this.imageObserver?.unobserve(child);child.remove();}
     visible.forEach((article,index)=>{let node=this.cardNodes.get(article.id);if(!node){node=this.card(article);this.cardNodes.set(article.id,node);}this.patchCard(node,article);if(cards!.children[index]!==node)cards!.insertBefore(node,cards!.children[index]??null);if(!node.started)this.observer().observe(node);});
@@ -217,7 +221,7 @@ export class RssView {
     const key=this.filterKey(),pending=this.reloads.get(key);if(pending)return pending;
     const job=Promise.resolve().then(()=>this.options.repo.reload()).then(()=>{if(!this.closed&&this.screen==='list'&&this.filterKey()===key)this.renderList(true);}).finally(()=>{this.reloads.delete(key);if(!this.closed)this.updateActivity();});this.reloads.set(key,job);this.updateActivity();return job;
   }
-  private live(id:string):Article{return this.options.repo.state.articles.find(a=>a.id===id)!;}
+  private live(id:string):Article{return this.options.repo.article(id)!;}
   private card(article:Article):Card{
     const node=el('article','rss-card') as Card;node.dataset.articleId=article.id;
     node.addEventListener('click',e=>{if(!(e.target as Element).closest('button,a,input,label'))void this.read(this.live(article.id));});
@@ -227,13 +231,15 @@ export class RssView {
   private patchCard(node:Card,article:Article):void{
     const open=node.querySelector<HTMLButtonElement>('.rss-card-open')!,copy=node.querySelector('.rss-card-copy')!;
     const translated=this.options.translation?.header(article.id),name=article.titleZh||translated?.title||article.title,excerpt=article.summaryZh||translated?.summary||article.summary;
-    open.setAttribute('aria-label',`阅读：${name}`);const title=node.querySelector('.rss-card-title')!;if(title.textContent!==name)title.textContent=name;
+    open.setAttribute('aria-label',`${article.remoteOnly?'打开原文':'阅读'}：${name}`);const title=node.querySelector('.rss-card-title')!;if(title.textContent!==name)title.textContent=name;
     let summary=copy.querySelector('.rss-summary');if(excerpt){if(!summary){summary=el('p','rss-summary');copy.append(summary);}if(summary.textContent!==excerpt)summary.textContent=excerpt;}else summary?.remove();
     node.querySelector('.rss-meta')!.textContent=this.meta(article);
-    const key=JSON.stringify([article.later,!!this.options.repo.state.imports[article.id]?.completed]);if(node.actionKey!==key){node.querySelector('.rss-article-actions')?.remove();node.querySelector('.rss-card-footer')!.append(this.actions(article));node.actionKey=key;}
+    const actions=node.querySelector<HTMLElement>('.rss-article-actions');
+    if(actions)this.patchActions(actions,article);
+    else node.querySelector('.rss-card-footer')!.append(this.actions(article));
     const wanted=article.previewCover||article.cover||'';
     if(node.wanted!==wanted||!node.loadPreview){node.wanted=wanted;node.started=false;const token=node.imageToken=(node.imageToken??0)+1;
-      node.loadPreview=()=>{if(node.started)return;node.started=true;void this.loadCover(node,article,token);};
+      node.loadPreview=()=>{if(node.started||article.remoteOnly)return;node.started=true;void this.loadCover(node,article,token);};
     }
   }
   private async loadCover(node:Card,article:Article,token:number):Promise<void>{
@@ -254,10 +260,29 @@ export class RssView {
     else await alternate();
   }
   private meta(article:Article):string{const source=this.options.repo.state.sources.find(s=>s.id===article.sourceId)?.title??'来源';return [chineseDate(article.published),...displayIdentity(source,article.author)].join(' · ');}
+  private patchActions(group:HTMLElement,article:Article,reader=false):void{
+    const current=this.actionLayout(article);
+    if(group.dataset.layout!==current){group.replaceWith(this.actions(article,reader));return;}
+    this.paintLater(group.querySelector<HTMLButtonElement>('.rss-later')!,article.later);
+  }
+  private actionLayout(article:Article):string{
+    return JSON.stringify([!!article.remoteOnly,!!this.options.repo.state.imports[article.id]?.completed]);
+  }
+  private paintLater(button:HTMLButtonElement,saved:boolean):void{
+    if(button.getAttribute('aria-pressed')===String(saved))return;
+    const label=saved?'已加入':'稍后看';
+    button.replaceChildren(rssIcon(saved?'later-filled':'later'),el('span','',label));
+    button.title=saved?'取消稍后看':'稍后看';
+    button.setAttribute('aria-label',label);
+    button.setAttribute('aria-pressed',String(saved));
+  }
   private actions(article:Article,reader=false):HTMLElement{
     const live=this.live(article.id)??article,actions=el('div','rss-article-actions');
+    actions.dataset.layout=this.actionLayout(live);
     if(reader&&this.options.translation){const bilingual=iconButton('双语','bilingual',()=>this.toggleBilingual(),true);bilingual.classList.add('rss-bilingual');bilingual.setAttribute('aria-pressed',String(this.bilingual));bilingual.disabled=!this.reading?.plan.needed;actions.append(bilingual);}
-    const later=iconButton(live.later?'已加入':'稍后看',live.later?'later-filled':'later',()=>void action(later,()=>this.options.service.toggleLater(article.id),this.report),true);later.classList.add('rss-later');later.setAttribute('aria-pressed',String(live.later));
+    const later=button('',()=>void action(later,()=>this.options.service.toggleLater(article.id),this.report),'rss-action rss-later');
+    this.paintLater(later,live.later);
+    if(live.remoteOnly){actions.append(later);return actions;}
     const imported=!!this.options.repo.state.imports[article.id]?.completed;
     const inbox=iconButton(imported?'打开已保存文档':'转入未分类',imported?'inbox-completed':'inbox',()=>void action(inbox,async()=>{
       if(!imported)this.options.message('正在准备中文内容，译文完整后转入未分类…');
@@ -267,6 +292,12 @@ export class RssView {
     },this.report),true);inbox.classList.add('rss-inbox');inbox.dataset.saved=String(imported);actions.append(later,inbox);return actions;
   }
   private async read(article:Article,restoreTop=0):Promise<void>{
+    if(!article)return;
+    if(article.remoteOnly){
+      window.open(article.url,'_blank','noopener,noreferrer');
+      void this.options.repo.recordOpened(article.id).catch(this.report);
+      return;
+    }
     this.options.translation?.releaseReader(this.selected?.id);this.reading=undefined;this.bilingual=false;this.translationError='';this.translating=false;this.translationToken++;this.scroll?.querySelector('.rss-reader-toolbar')?.remove();
     if(this.screen==='list'){this.listPosition=this.position();this.listScroll=this.listPosition.top;}else this.remember();this.selected=article;this.body=undefined;this.screen='reader';this.readerScroll=restoreTop;this.cancelRestore?.();this.imageObserver?.disconnect();this.imageObserver=undefined;
     const generation=++this.generation;this.content?.replaceChildren(articleBack(()=>this.back()),el('p','rss-muted','正在读取文章…'));if(this.scroll)this.scroll.scrollTop=0;

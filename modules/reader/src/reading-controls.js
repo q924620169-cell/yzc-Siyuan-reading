@@ -69,8 +69,19 @@ export class ReadingControls{
  toggleMaximize(){this.maximized=!this.maximized;this.sync();}
  bindPDF(tab){
   this.native?.dispose();
+  const state=this.ui.state,book=this.ui.current;
+  const currentPath=this.ui.course?.pdfPath||this.ui.course?.article.file;
+  const activeVersion=!currentPath||currentPath===tab.model?.path||decodeURIComponent(currentPath)===tab.model?.path;
   this.native=new NativePDF(tab,{
    zoom:this.zoom,
+   position:activeVersion?state?.pdf:undefined,
+   positionChanged:position=>{
+    if(!activeVersion||!this.ui.library.sync||this.ui.state!==state||this.ui.current!==book||!state||state.unread)return;
+    if(JSON.stringify(state.pdf)===JSON.stringify(position))return;
+    state.pdf=position;
+    clearTimeout(this.ui.saveTimer);
+    this.ui.saveTimer=setTimeout(()=>this.ui.flush().catch(report),600);
+   },
    ui:this.ui,
    signal:this.plugin.stop.signal,
    zoomChanged:value=>this.changeZoom(value),

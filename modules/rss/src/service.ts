@@ -255,12 +255,12 @@ export class RssService {
   }
   async toggleLater(id:string):Promise<void>{
     await withWorkspaceLock('ingestion',async()=>{
-      await this.repo.load();const a=this.repo.state.articles.find(x=>x.id===id);if(!a)return;
+      await this.repo.load();const a=this.repo.article(id);if(!a)return;
       const later=!a.later;
-      const body=later?await this.repo.body(id)??{html:safeHtml(a.summary,a.url),kind:'summary' as const}:undefined;
+      const body=later&&!a.remoteOnly?await this.repo.body(id)??{html:safeHtml(a.summary,a.url),kind:'summary' as const}:undefined;
       if(body)await this.repo.saveSnapshot(id,body);
-      await this.repo.update(s=>{const live=s.articles.find(x=>x.id===id);if(live){live.later=later;live.savedKind=body?.kind;}});
-      if(!later)await this.repo.io.remove(`saved-${id}.json`);
+      await this.repo.setLater(id,later,body?.kind);
+      if(!later&&!a.remoteOnly)await this.repo.io.remove(`saved-${id}.json`);
     });
     const current=this.repo.state.articles.find(a=>a.id===id);if(current)this.laterChanged?.(current);
   }

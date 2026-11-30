@@ -1,4 +1,4 @@
-import {motion} from '../../../shared/motion.js';
+import {motion,treeBranchFrames} from '../../../shared/motion.js';
 const timing = { ...motion.fold, fill: 'both' as const };
 type SavedStyle = { value: string; priority: string };
 type Running = { animation: Animation; restore(): void };
@@ -52,8 +52,7 @@ export class TreeMotion {
         // Remove the host's old raw-tree height while measuring the final DOM.
         effect.setKeyframes([]);
         const height = list.getBoundingClientRect().height;
-        effect.setKeyframes([{height: opening ? '0px' : `${height}px`,opacity:opening?0:1,transform:opening?'translateY(-2px)':'none'},
-          {height: opening ? `${height}px` : '0px',opacity:opening?1:0,transform:opening?'none':'translateY(-2px)'}]);
+        effect.setKeyframes(treeBranchFrames(opening?0:height, opening?height:0, opening?0:1, opening?'translateY(-2px)':'none', opening));
         effect.updateTiming({...timing,duration:this.reduced()?0:timing.duration});
         animation.currentTime = 0; this.ready.add(animation); animation.play();
       }

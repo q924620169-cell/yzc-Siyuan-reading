@@ -37,10 +37,27 @@ export async function parse(file,assets={},links={}){
  const doc=new DOMParser().parseFromString(sanitize(html),'text/html');const toc=[],seen=new Map();
  for(const h of doc.querySelectorAll('h1,h2,h3,h4,h5,h6')){const base=h.id||'h-'+stableHash(h.textContent);const count=seen.get(base)||0;seen.set(base,count+1);h.id=count?base+'-'+count:base;toc.push({label:h.textContent,href:'text#'+h.id,level:Number(h.tagName[1]),subitems:[]});}
  const nested=[],stack=[];for(const item of toc){while(stack.length&&stack.at(-1).level>=item.level)stack.pop();(stack.at(-1)?.subitems||nested).push(item);stack.push(item);}toc.splice(0,toc.length,...nested);
- const warnings=[];for(const img of doc.images){const src=img.getAttribute('src');if(assets[src])img.src=location.origin+'/'+assets[src];else if(!src?.startsWith('data:')){warnings.push(`图片未随书导入：${src}`);img.replaceWith(doc.createTextNode(`[图片：${img.alt||src}]`));}}
- for(const a of doc.querySelectorAll('a[href]')){const href=a.getAttribute('href');if(href.startsWith('#'))a.href='text'+href;else if(links?.[href])a.href='reader-course:'+links[href];else if(assets[href])a.href=location.origin+'/'+assets[href];else if(!/^(https?:|mailto:)/i.test(href)){warnings.push(`附件未随书导入：${href}`);a.removeAttribute('href');}}
+ const warnings=[],resourceURLs=[];
+ const images=[...doc.images];
+ for(const img of images){
+  const src=img.getAttribute('src');
+  const asset=assets[src]||assets[src?.replace(/^\.\//,'')];
+  const original=!asset&&typeof assets.image==='function'&&await assets.image(src).catch(()=>null);
+  if(asset)img.src=location.origin+'/'+asset;
+  else if(original){const url=URL.createObjectURL(original);resourceURLs.push(url);img.src=url;}
+  else if(!src?.startsWith('data:')){warnings.push(`图片暂不可用：${src}`);img.replaceWith(doc.createTextNode(`[图片：${img.alt||src}]`));}
+ }
+ for(const a of doc.querySelectorAll('a[href]')){
+  const href=a.getAttribute('href'),asset=assets[href]||assets[href.replace(/^\.\//,'')];
+  const attachment=typeof assets.attachment==='function'&&assets.attachment(href);
+  if(href.startsWith('#'))a.href='text'+href;
+  else if(links?.[href])a.href='reader-course:'+links[href];
+  else if(asset)a.href=location.origin+'/'+asset;
+  else if(attachment)a.href='reader-attachment:'+encodeURIComponent(attachment);
+  else if(!/^(https?:|mailto:)/i.test(href)){warnings.push(`附件暂不可用：${href}`);a.removeAttribute('href');}
+ }
  doc.head.insertAdjacentHTML('afterbegin',csp);const serialized='<!doctype html>'+doc.documentElement.outerHTML;let url;
- const book={metadata:{title:(format==='md'?toc[0]?.label:null)||file.name.replace(/\.[^.]+$/,''),language:'zh'},sections:[{id:'text',size:text.length,load:()=>url||=(URL.createObjectURL(new Blob([serialized],{type:'text/html'}))),unload:()=>{},createDocument:async()=>new DOMParser().parseFromString(serialized,'text/html')}],toc,pageList:[],splitTOCHref:href=>href.split('#'),getTOCFragment:(d,id)=>d.getElementById(id),resolveHref:href=>({index:0,anchor:d=>d.getElementById(href.split('#')[1])||d.body}),isExternal:href=>/^(https?:|mailto:|reader-course:)/i.test(href),destroy(){if(url)URL.revokeObjectURL(url);}};
+ const book={metadata:{title:(format==='md'?toc[0]?.label:null)||file.name.replace(/\.[^.]+$/,''),language:'zh'},sections:[{id:'text',size:text.length,load:()=>url||=(URL.createObjectURL(new Blob([serialized],{type:'text/html'}))),unload:()=>{},createDocument:async()=>new DOMParser().parseFromString(serialized,'text/html')}],toc,pageList:[],splitTOCHref:href=>href.split('#'),getTOCFragment:(d,id)=>d.getElementById(id),resolveHref:href=>({index:0,anchor:d=>d.getElementById(href.split('#')[1])||d.body}),isExternal:href=>/^(https?:|mailto:|reader-course:|reader-attachment:)/i.test(href),destroy(){if(url)URL.revokeObjectURL(url);for(const resource of resourceURLs)URL.revokeObjectURL(resource);}};
  return{book,format,title:book.metadata.title,author:'',warnings};
 }
 export async function fingerprint(file){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer()))].map(v=>v.toString(16).padStart(2,'0')).join('');}

@@ -21,6 +21,7 @@ export interface Article {
   savedKind?:Article['contentKind'];
   previewCover?:string; coverFetch?:ContentFetch;
   api?:{serviceId:string;entryId:string;version?:string};titleZh?:string;summaryZh?:string;
+  remoteOnly?:boolean;
 }
 export interface ApiVersion {html?:string;title?:string;state:string;checkedAt:number;retryAt:number}
 export interface ArticleBody { html: string; kind: Article['contentKind']; checkedPage?: boolean;apiChoice?:'rewrite'|'translation'|'original';api?:{version?:string;serviceName:string;originalKind:string;rewrite?:ApiVersion;translation?:ApiVersion;error?:string;checkedAt:number} }
@@ -31,6 +32,7 @@ export interface RssState {
   version: 2; sources: Source[]; articles: Article[]; groups: string[]; tags: string[];
   imports: Record<string, ImportRecord>; cache: Record<string, CacheEntry>;
   history:ReadingHistory[];
+  sharedArticles?:Article[];
   settings: { refreshMinutes: number; cacheMB: number; retentionDays: number; inboxNotebook: string };
 }
 export interface Filter { mode: 'all' | 'later' | 'history' | 'group' | 'source' | 'custom'; value?: string; sourceIds: string[]; tags: string[] }
@@ -67,11 +69,12 @@ export function sourceIdsFor(filter: Filter, sources: Source[]): string[] {
   return sources.map(s=>s.id);
 }
 export function filterArticles(state: RssState, filter: Filter): Article[] {
-  if(filter.mode==='history'){const articles=new Map(state.articles.map(a=>[a.id,a]));return normalizeHistory(state.history,state.articles).map(h=>articles.get(h.articleId)!);}
+  const available=state.sharedArticles?[...state.articles,...state.sharedArticles]:state.articles;
+  if(filter.mode==='history'){const articles=new Map(available.map(a=>[a.id,a]));return normalizeHistory(state.history,available).map(h=>articles.get(h.articleId)!);}
   const ids=new Set(sourceIdsFor(filter,state.sources));
   const sources=new Map(state.sources.map(s=>[s.id,s]));
-  return state.articles.filter(a=>{
-    if (!(a.sourceIds??[a.sourceId]).some(id=>ids.has(id)) || (filter.mode==='later' && !a.later)) return false;
+  return (filter.mode==='later'?available:state.articles).filter(a=>{
+    if (filter.mode==='later' ? !a.later : !(a.sourceIds??[a.sourceId]).some(id=>ids.has(id))) return false;
     const tags=new Set([...a.tags,...(a.sourceIds??[a.sourceId]).flatMap(id=>sources.get(id)?.tags??[])]);
     return !filter.tags.length||filter.tags.some(t=>tags.has(t));
   }).sort((a,b)=>b.published-a.published || a.id.localeCompare(b.id));

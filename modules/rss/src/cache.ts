@@ -8,6 +8,16 @@ export function evictions(entries:Record<string,CacheEntry>,limit:number,now=Dat
   return out;
 }
 const ROOT='/data/storage/petal/yzc-Siyuan-reading/rss/images/';
+const LEGACY_ROOTS=[
+  '/data/storage/petal/yzc-INL/rss/images/',
+  '/data/storage/petal/yzc-RSS/images/',
+];
+function cachePath(value:string):string {
+  const root=[ROOT,...LEGACY_ROOTS].find(prefix=>value.startsWith(prefix));
+  const name=root&&value.slice(root.length);
+  if(!name||!/^[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(name))throw Error('缓存路径无效，未删除文件。');
+  return ROOT+name;
+}
 interface Job {fallback:boolean;run:()=>void}
 export class ImageCache {
   private queue:Promise<unknown>=Promise.resolve();
@@ -76,7 +86,7 @@ export class ImageCache {
     if(existing){
       try{
         const start=performance.now();
-        const response=await fetch('/api/file/getFile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:existing.path}),signal:this.signal});
+        const response=await fetch('/api/file/getFile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:cachePath(existing.path)}),signal:this.signal});
         if(response.ok&&response.headers.get('content-type')?.startsWith('image/')){
           const blob=await response.blob();const bitmap=await createImageBitmap(blob);bitmap.close();this.log('diskHit',{url,ms:performance.now()-start});
           const src=this.ready(url,key,blob);
@@ -126,8 +136,8 @@ export class ImageCache {
     const keys=all?Object.keys(this.repo.state.cache):evictions(this.repo.state.cache,this.repo.state.settings.cacheMB*1024*1024);
     for(const key of keys){
       const item=this.repo.state.cache[key];if(!item)continue;
-      if(!item.path.startsWith(ROOT)||item.path.includes('..'))throw Error('缓存路径无效，未删除文件。');
-      await removeFile(this.api,item.path);await this.repo.update(s=>{delete s.cache[key];});
+      const path=cachePath(item.path);
+      await removeFile(this.api,path);await this.repo.update(s=>{delete s.cache[key];});
     }
     // Active <img> elements keep their Blob URL until the view releases them or unload.
     this.trimObjects();

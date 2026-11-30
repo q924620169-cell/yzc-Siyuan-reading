@@ -1,7 +1,10 @@
 import {el,button,field,modal} from './dom.js';
 import {nodeID,safeAsset} from './model.js';
 import {bookPaths} from './owned-storage.js';
+import {describeImportFiles} from './import-picker.js';
 import {inspectPDF,isPDF,pdfAssetName,pdfFingerprint} from './pdf.js';
+import {mappedAnnotationAsset,openMappedPDF} from './mapped-pdf.js';
+import {syncLock,workspaceFile,writeVerifiedJSON} from '../../../shared/light-sync.js';
 
 export function importProgress(phase,done,total){
  return total?phase+' '+Math.round(done/total*100)+'%':phase;
@@ -25,8 +28,10 @@ export const pdfMethods={
   const metadata=single?await inspectPDF(files[0]):null;
   return new Promise(resolve=>{
    const dialog=modal(single?'导入书籍':'批量导入 PDF',(body,footer,close)=>{
-    body.append(el('p','yr-muted',single?'普通书籍 · PDF':`普通书籍 · ${files.length} 份 PDF`));
+    body.classList.add('yr-import-body');
+    body.append(el('p','yr-muted yr-import-caption',single?'普通书籍 · PDF':`普通书籍 · ${files.length} 份 PDF`));
     const title=single?field('书名',metadata.title):null,author=single?field('作者',metadata.author):null;
+    body.append(describeImportFiles(files.map(file=>file.name)));
     if(single)body.append(title.wrap,author.wrap);
     else body.append(el('p','yr-muted',files.slice(0,6).map(f=>f.name).join('、')+(files.length>6?'…':'')));
     const lists=this.listChecks(body,initialLists),status=el('p','yr-muted');
@@ -64,8 +69,6 @@ export const pdfMethods={
      }finally{
       dialog.dataset.busy='false';
       close();
-      this.filter='all';
-      this.query='';
       this.shelf();
       importResults(succeeded,failures);
      }
@@ -92,7 +95,22 @@ export const pdfMethods={
   this.pdfReading=true;
   this.navMode='目录';
   this.renderSidebar();
-  await this.openOwnedPDF(book,path||article?.file||book.file);
+  if(!path&&course?.pdfPath){
+   const file=await this.library.mapped.source.original(course.mapping.root,article.path);
+   const annotationAsset=mappedAnnotationAsset(book,article);
+   // SiYuan resolves the source before it opens an annotation sidecar. Point
+   // mapped annotations to a private metadata record while PDF.js reads ranges.
+   const marker='/data/'+decodeURIComponent(annotationAsset);
+   await syncLock('pdf-annotations:'+article.id,async()=>{
+    const signal=this.library.sync?.signal;
+    if(annotationAsset.endsWith('.json')&&!await workspaceFile(marker,signal)){
+     await writeVerifiedJSON(marker,{version:1,article:article.id,revision:article.hash},signal);
+    }
+    if(!await workspaceFile(marker+'.sya',signal))await writeVerifiedJSON(marker+'.sya',{},signal);
+   });
+   await this.openPDF(course.pdfPath,undefined,(tab,signal)=>openMappedPDF(tab,file,annotationAsset,signal));
+  }
+  else await this.openOwnedPDF(book,path||article?.file||(await this.library.openable(book)).file);
   if(this.generation!==generation)return;
   const now=Date.now();
   state.lastRead=now;

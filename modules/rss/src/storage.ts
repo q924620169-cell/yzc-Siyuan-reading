@@ -1,4 +1,5 @@
 import {initialState,readState,normalizeHistory,sourceGroups,setSourceGroups,type RssState,type ArticleBody} from './model';
+import type {ReadingSync} from './reading-sync';
 
 export interface DataIO {
   load(name:string):Promise<unknown>;
@@ -18,11 +19,17 @@ export class Repository {
   private queue:Promise<unknown>=Promise.resolve();
   private listeners=new Set<()=>void>();
   private closed=false;
-  constructor(readonly io:DataIO){}
+  constructor(readonly io:DataIO, private readonly shared?:ReadingSync){}
   get state():RssState{return this.value;}
+  article(id:string){return this.value.articles.find(a=>a.id===id)??this.value.sharedArticles?.find(a=>a.id===id);}
   async load():Promise<void>{
     await this.queue;
-    await withWorkspaceLock('state',async()=>{this.value=await this.readCompatible();});
+    await withWorkspaceLock('state',async()=>{
+      const state=await this.readCompatible();
+      await this.shared?.migrate(state);
+      await this.shared?.reload();
+      this.value=this.shared?.project(state)??state;
+    });
   }
   async reload():Promise<void>{await this.load();if(!this.closed)this.listeners.forEach(cb=>cb());}
   private async readCompatible():Promise<RssState>{
@@ -47,7 +54,7 @@ export class Repository {
       next.sources.forEach(s=>setSourceGroups(s,sourceGroups(s)));
       next.history=normalizeHistory(next.history,next.articles);
       await this.io.save('state.json',next);
-      this.value=next;this.listeners.forEach(cb=>cb());
+      this.value=this.shared?.project(next)??next;this.listeners.forEach(cb=>cb());
     }));
     this.queue=job.catch(()=>{});return job;
   }
@@ -55,7 +62,24 @@ export class Repository {
     const data=await this.io.load(`body-${id}.json`) as ArticleBody|undefined;
     return data && typeof data.html==='string'?data:undefined;
   }
-  recordOpened(id:string,openedAt=Date.now()):Promise<void>{return this.update(s=>{const a=s.articles.find(a=>a.id===id);if(!a)return;s.history=[{articleId:id,openedAt,sourceId:a.sourceId,title:a.title,url:a.url},...s.history.filter(h=>h.articleId!==id)];});}
+  async recordOpened(id:string,openedAt=Date.now()):Promise<void>{
+    if(this.shared){
+      const article=this.article(id);
+      if(article){await this.shared.opened(article,openedAt);await this.reload();}
+      return;
+    }
+    await this.update(s=>{const a=s.articles.find(a=>a.id===id);if(!a)return;s.history=[{articleId:id,openedAt,sourceId:a.sourceId,title:a.title,url:a.url},...s.history.filter(h=>h.articleId!==id)];});
+  }
+  async setLater(id:string,saved:boolean,kind?:ArticleBody['kind']):Promise<void>{
+    const article=this.article(id);
+    if(!article)return;
+    await this.shared?.setLater(article,saved);
+    if(article.remoteOnly){await this.reload();return;}
+    await this.update(state=>{
+      const local=state.articles.find(a=>a.id===id);
+      if(local){local.later=saved;local.savedKind=kind;}
+    });
+  }
   saveBody(id:string,body:ArticleBody):Promise<void>{return this.io.save(`body-${id}.json`,body);}
   async savedBody(id:string):Promise<ArticleBody|undefined>{return await this.io.load(`saved-${id}.json`) as ArticleBody|undefined;}
   saveSnapshot(id:string,body:ArticleBody):Promise<void>{return this.io.save(`saved-${id}.json`,body);}

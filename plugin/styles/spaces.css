@@ -51,14 +51,13 @@
 :root[data-yzc-spaces] .yr-list-heading .yr-button {width:24px;height:24px;min-height:0;padding:4px;color:var(--b3-theme-on-surface);}
 /* Match the native tree's hover fade without shifting the section heading.
  * RSS draft actions stay visible while selecting sources. */
-:root[data-yzc-spaces] :is(.yr-list-heading>.yr-button,.rss-nav-section>.rss-nav-label+.rss-text-button) {opacity:0;pointer-events:none;transition:opacity var(--yzc-motion-feedback) var(--yzc-motion-ease);}
-:root[data-yzc-spaces] .yr-sidebar:is(:hover,:has(:focus-visible)) .yr-list-heading>.yr-button,
+:root[data-yzc-spaces] .rss-nav-section>.rss-nav-label+.rss-text-button {opacity:0;pointer-events:none;transition:opacity var(--yzc-motion-feedback) var(--yzc-motion-ease);}
 :root[data-yzc-spaces] .rss-sidebar:is(:hover,:has(:focus-visible)) .rss-nav-section>.rss-nav-label+.rss-text-button {opacity:1;pointer-events:auto;}
 @media(hover:none) {
-  :root[data-yzc-spaces] :is(.yr-list-heading>.yr-button,.rss-nav-section>.rss-nav-label+.rss-text-button) {opacity:1;pointer-events:auto;}
+  :root[data-yzc-spaces] .rss-nav-section>.rss-nav-label+.rss-text-button {opacity:1;pointer-events:auto;}
 }
 @media(prefers-reduced-motion:reduce) {
-  :root[data-yzc-spaces] :is(.yr-list-heading>.yr-button,.rss-nav-section>.rss-nav-label+.rss-text-button) {transition:none;}
+  :root[data-yzc-spaces] .rss-nav-section>.rss-nav-label+.rss-text-button {transition:none;}
 }
 :root[data-yzc-spaces] .yzc-space-actions {display:flex;align-items:center;gap:6px;}
 :root[data-yzc-spaces] .yzc-space-actions>button {box-sizing:border-box;width:30px;height:30px;min-height:0;padding:7px;}

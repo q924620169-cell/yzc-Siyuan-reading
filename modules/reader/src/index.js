@@ -6,6 +6,10 @@ import{isOwnedPDFAsset}from'./owned-storage.js';
 import{ReadingControls}from'./reading-controls.js';
 import{waitForPDFLayout,waitForPDFTab}from'./native-pdf.js';
 import {ModuleContext} from '../../../shared/module-context';
+import {localDeviceID,workspaceEntries} from '../../../shared/light-sync.js';
+import {ReaderSync} from './reader-sync.js';
+import {desktopFolders} from './folder-source.js';
+import {MappedCourses} from './mapped-courses.js';
 export default class Reader extends ModuleContext{
  async onload(){
   // A course directory click can leave keyboard focus in the dock.
@@ -13,9 +17,12 @@ export default class Reader extends ModuleContext{
   this.addIcons('<symbol id="iconYzcLibrary" viewBox="0 0 24 24"><path d="M4 4v16M9 4v16M14 5l5 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol><symbol id="iconYzcReader" viewBox="0 0 24 24"><path d="M3 4.5c3-1 6-1 9 1 3-2 6-2 9-1v15c-3-1-6-1-9 1-3-2-6-2-9-1zM12 5.5v15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>');
   document.addEventListener('yr:error',e=>showMessage('书房：'+e.detail,7000,'error'),{signal:this.stop.signal});
   this.ui=new ReaderUI(this.library,id=>openTab({app:this.app,doc:{id}}));
+  this.library.sync=new ReaderSync(await localDeviceID(this.stop.signal),this.stop.signal,()=>this.ui.paintFileAvailability());
+  this.library.mapped=new MappedCourses(this.library,desktopFolders(),this.stop.signal);
+  this.library.sync.mapped=this.library.mapped;
   this.ui.uncategorized=()=>{if(!this.bridge?.importTarget)throw Error('未分类入口尚未就绪，请稍后重试。');return this.bridge.importTarget();};
   this.reading=this.ui.controls=new ReadingControls(this);
-  this.ui.openPDF=(path,page)=>this.openRoomPDF(path,page);
+  this.ui.openPDF=(path,page,loadContent)=>this.openRoomPDF(path,page,loadContent);
   this.ui.focusReader=()=>this.openReaderTab();
   this.ui.notify=(message,timeout)=>showMessage(message,timeout);
   this.ui.createDatabase=(element,options)=>new Protyle(this.app,element,options);
@@ -63,6 +70,7 @@ export default class Reader extends ModuleContext{
  async openReaderTab(){
   if(this.closed)return;
   if(this.opening)return this.opening;
+  await this.dismissMissingPDFs();
   await waitForPDFLayout(getAllTabs,this.stop.signal);
   if(this.closed)return;
   if(this.opening)return this.opening;
@@ -79,7 +87,18 @@ export default class Reader extends ModuleContext{
    }).finally(()=>this.opening=undefined);
   return this.opening;
  }
- async openRoomPDF(path,page){
+ async dismissMissingPDFs(){
+  const stale=getAllTabs().filter(tab=>tab!==this.pdfTab&&isOwnedPDFAsset(tab.model?.path)&&!tab.model?.pdfObject?.isInitialViewSet);
+  await Promise.all(stale.map(async tab=>{
+   const path='/data/'+decodeURIComponent(tab.model.path);
+   const slash=path.lastIndexOf('/');
+   const entries=await workspaceEntries(path.slice(0,slash),this.stop.signal).catch(()=>undefined);
+   if(entries&&!entries.some(entry=>!entry.isDir&&entry.name===path.slice(slash+1))&&tab.panelElement?.isConnected){
+    tab.parent.removeTab(tab.id,false,false,false);
+   }
+  }));
+ }
+ async openRoomPDF(path,page,loadContent){
   const previous=this.pdfTab||this.tab?.tab;
   if(previous?.model?.path===path&&previous.panelElement.isConnected&&page===undefined){
    previous.parent.switchTab(previous.headElement);
@@ -87,6 +106,7 @@ export default class Reader extends ModuleContext{
    return previous;
   }
   const existing=getAllTabs().find(tab=>tab.model?.path===path);
+  await this.dismissMissingPDFs();
   await waitForPDFLayout(getAllTabs,this.stop.signal);
   const tab=await openTab({app:this.app,pdf:{path},removeCurrentTab:false});
   if(!tab)throw Error('无法打开 PDF');
@@ -96,7 +116,18 @@ export default class Reader extends ModuleContext{
   }
   this.pdfTab=tab;
   this.reading.bindPDF(tab);
-  await waitForPDFLayout(getAllTabs,this.stop.signal);
+  try{
+   if(loadContent){
+    await loadContent(tab,this.stop.signal);
+    if(!await waitForPDFTab(tab,this.stop.signal))throw Error('PDF 已关闭');
+   }
+   await waitForPDFLayout(getAllTabs,this.stop.signal);
+  }catch(error){
+   if(!loadContent)throw error;
+   this.pdfTab=undefined;
+   if(tab.panelElement.isConnected)tab.parent.removeTab(tab.id,false,false);
+   throw error;
+  }
   if(page!==undefined&&await waitForPDFTab(tab,this.stop.signal))await openTab({app:this.app,pdf:{path,page},removeCurrentTab:false});
   if(previous&&previous!==tab&&previous.panelElement.isConnected){
    previous.parent.removeTab(previous.id,false,false);
