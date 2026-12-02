@@ -1,6 +1,17 @@
 import{el,button}from'./dom.js';import{compareBooks}from'./shelf-order.js';import{reconcileCards,paintLocalStatus}from'./shelf-cards.js';
 import {revealContent,spinRefresh} from '../../../shared/motion.js';
 export const shelfViewMethods={
+ firstShelf(){return this.shortcuts?.first()||'all';},
+ async openShelfLanding(){
+  this.useShelfLanding=this.entryPending;
+  this.filter=this.firstShelf();
+  this.query='';
+  this.popover?.close();
+  if(this.searchOpen)this.toggleShelfSearch(false);
+  if(this.current||this.readingTransition){await this.back();return;}
+  if(this.database){this.database.destroy();this.database=undefined;}
+  this.shelf();
+ },
  paintFileAvailability(){
   if(this.current||this.database)return;
   const books=new Map(this.library.books.map(book=>[book.id,book]));

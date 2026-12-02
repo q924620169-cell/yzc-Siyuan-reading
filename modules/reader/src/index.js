@@ -11,12 +11,13 @@ import {ReaderSync} from './reader-sync.js';
 import {desktopFolders} from './folder-source.js';
 import {MappedCourses} from './mapped-courses.js';
 export default class Reader extends ModuleContext{
+ constructor(owner,shortcuts){super(owner);this.shortcuts=shortcuts;}
  async onload(){
   // A course directory click can leave keyboard focus in the dock.
   this.stop=new AbortController();this.library=new Library();this.closed=false;this.host=new HostIntegration(this,()=>getActiveTab(false));const self=this;
   this.addIcons('<symbol id="iconYzcLibrary" viewBox="0 0 24 24"><path d="M4 4v16M9 4v16M14 5l5 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol><symbol id="iconYzcReader" viewBox="0 0 24 24"><path d="M3 4.5c3-1 6-1 9 1 3-2 6-2 9-1v15c-3-1-6-1-9 1-3-2-6-2-9-1zM12 5.5v15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>');
   document.addEventListener('yr:error',e=>showMessage('书房：'+e.detail,7000,'error'),{signal:this.stop.signal});
-  this.ui=new ReaderUI(this.library,id=>openTab({app:this.app,doc:{id}}));
+  this.ui=new ReaderUI(this.library,id=>openTab({app:this.app,doc:{id}}),this.shortcuts);
   this.library.sync=new ReaderSync(await localDeviceID(this.stop.signal),this.stop.signal,()=>this.ui.paintFileAvailability());
   this.library.mapped=new MappedCourses(this.library,desktopFolders(),this.stop.signal);
   this.library.sync.mapped=this.library.mapped;
@@ -47,7 +48,11 @@ export default class Reader extends ModuleContext{
  }
  report=e=>showMessage('书房：'+(e.message||String(e)),8000,'error');
  acceptBridge(bridge){if(bridge.version!==1||this.bridge===bridge)return;this.unregister?.();this.bridge=bridge;this.unregister=bridge.register({id:'yzc-Reader',title:'书房',isActive:()=>this.isRoomTab(this.host.getActiveTab()),open:()=>this.openTab(),close:()=>this.closeTab(),active:active=>this.setDock(active),reselect:()=>{if(!this.ui.current)this.ui.shelf();}});}
- setDock(active){this.host.setActive(active);}
+ setDock(active){
+  if(!active)this.entryRequested=false;
+  else if(this.layoutReady&&!this.host.active)this.entryRequested=true;
+  this.host.setActive(active);
+ }
  hostChanged=()=>{this.ui.syncTheme();this.host.syncCounter();};
  onLayoutReady(){
   this.layoutReady=true;
@@ -63,6 +68,15 @@ export default class Reader extends ModuleContext{
  isRoomTab(tab){return !!tab&&(tab===this.pdfTab||tab===this.tab?.tab);}
  async openTab(){
   if(this.closed)return;
+  if(this.enteringSpace)return this.enteringSpace;
+  if(this.entryRequested){
+   this.entryRequested=false;
+   this.enteringSpace=(async()=>{
+    await this.ui.openShelfLanding();
+    return this.openReaderTab();
+   })().finally(()=>{this.enteringSpace=undefined;});
+   return this.enteringSpace;
+  }
   const pdf=this.pdfTab;
   if(pdf?.panelElement.isConnected){pdf.parent.switchTab(pdf.headElement);return pdf;}
   return this.openReaderTab();

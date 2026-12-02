@@ -6,7 +6,7 @@ import {runInNewContext} from 'node:vm';
 import {NavigationPreferences,normalizeOrder} from '../plugin/src/navigation-order';
 const settle=()=>new Promise(resolve=>setTimeout(resolve,20));
 test('order preferences recover missing, duplicate and foreign IDs without losing a valid order',()=>{
-  assert.deepEqual(normalizeOrder({spaces:['yzc-RSS','bad','yzc-RSS'],shortcuts:['inbox','home']}),{version:1,spaces:['yzc-RSS','document','yzc-Reader'],shortcuts:['inbox','home','library']});
+  assert.deepEqual(normalizeOrder({spaces:['yzc-RSS','bad','yzc-RSS'],shortcuts:['inbox','home']}),{version:1,spaces:['yzc-RSS','document','yzc-Reader'],shortcuts:['inbox','home','library'],reader:['all','reading','done'],rss:['all','later','history']});
   assert.deepEqual(normalizeOrder(null).spaces,['document','yzc-Reader','yzc-RSS']);
 });
 test('rapid edits persist both groups in order and reject stale save echoes while pending',async()=>{
@@ -28,6 +28,22 @@ test('drag preview changes the live order without saving; release saves once and
  prefs.finishPreview('spaces',false);assert.deepEqual(prefs.order('spaces'),['document','yzc-Reader','yzc-RSS']);await settle();assert.equal(saves.length,0);
  assert.equal(prefs.beginPreview('shortcuts'),true);prefs.previewMove('shortcuts','inbox','home');prefs.finishPreview('shortcuts',true);await settle();
  assert.equal(saves.length,1);assert.deepEqual(saves[0].shortcuts,['inbox','home','library']);assert.deepEqual(saves[0].spaces,['document','yzc-Reader','yzc-RSS']);prefs.dispose();
+});
+test('each room lands on its own first saved shortcut, including after restoring preferences',async()=>{
+ const saved:any[]=[];
+ const prefs=new NavigationPreferences({reader:['done','invalid','done'],rss:['later']},async state=>{saved.push(state);},error=>assert.fail(String(error)));
+ assert.deepEqual(prefs.order('reader'),['done','all','reading']);
+ assert.deepEqual(prefs.order('rss'),['later','all','history']);
+ assert.equal(prefs.beginPreview('reader'),true);
+ prefs.previewMove('reader','reading','done');
+ assert.equal(prefs.order('reader')[0],'reading');
+ assert.equal(prefs.first('reader'),'done');
+ prefs.finishPreview('reader',true);
+ await settle();
+ const restored=new NavigationPreferences(saved[0],async()=>{},error=>assert.fail(String(error)));
+ assert.equal(restored.first('reader'),'reading');
+ assert.equal(restored.first('rss'),'later');
+ assert.equal(restored.first('shortcuts'),'home');
 });
 test('keyboard, menu and native drop use the same order and keep original button nodes',async()=>{
   const dom=new JSDOM('<nav></nav>'),doc=dom.window.document,saved:any[]=[],menus:any[]=[];

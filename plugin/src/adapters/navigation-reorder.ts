@@ -1,6 +1,23 @@
 import {Menu} from 'siyuan';
 import type {NavigationPreferences,OrderGroup} from '../navigation-order';
 import {draggableNavigation} from './navigation-drag';
+import {NavigationMotion} from './navigation-motion';
+
+export function roomShortcuts(prefs:NavigationPreferences,group:'reader'|'rss') {
+  return {
+    first:()=>prefs.first(group),
+    bind(parent:HTMLElement,buttons:ReadonlyMap<string,HTMLButtonElement>):()=>void {
+      const motion=new NavigationMotion(parent.ownerDocument);
+      const render=()=>motion.reconcile(parent,prefs.order(group).map(id=>buttons.get(id)!));
+      const cleanups=[...buttons].map(([id,button])=>reorderable(button,id,group,prefs));
+      const off=prefs.subscribe(render);
+      render();
+      return ()=>{off();cleanups.forEach(cleanup=>cleanup());motion.dispose();};
+    },
+  };
+}
+
+export type RoomShortcuts=ReturnType<typeof roomShortcuts>;
 
 /** Pointer drag, keyboard and menu entry points share the same preferences. */
 export function reorderable(button:HTMLButtonElement,id:string,group:OrderGroup,prefs:NavigationPreferences):()=>void {
@@ -18,7 +35,7 @@ export function reorderable(button:HTMLButtonElement,id:string,group:OrderGroup,
   button.addEventListener('keydown',event=>{if(!event.altKey)return;const offset=['ArrowLeft','ArrowUp'].includes(event.key)?-1:['ArrowRight','ArrowDown'].includes(event.key)?1:0;if(offset){event.preventDefault();prefs.step(group,id,offset);button.focus();}});
   button.addEventListener('contextmenu',event=>{
     event.preventDefault();event.stopPropagation();
-    if(group==='spaces')return;
+    if(group!=='shortcuts')return;
     const menu=new Menu();const order=prefs.order(group),index=order.indexOf(id);
     menu.addItem({label:'向前移动',disabled:index===0,click:()=>prefs.step(group,id,-1)});
     menu.addItem({label:'向后移动',disabled:index===order.length-1,click:()=>prefs.step(group,id,1)});

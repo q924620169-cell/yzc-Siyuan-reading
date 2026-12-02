@@ -1,13 +1,18 @@
 export const ORDER_KEY='navigation-order.json';
-const defaults={spaces:['document','yzc-Reader','yzc-RSS'],shortcuts:['home','library','inbox']};
+const defaults={
+  spaces:['document','yzc-Reader','yzc-RSS'],
+  shortcuts:['home','library','inbox'],
+  reader:['all','reading','done'],
+  rss:['all','later','history'],
+};
 export type OrderGroup=keyof typeof defaults;
-export interface NavigationOrder {version:1;spaces:string[];shortcuts:string[];spaceNames?:Record<string,string>}
+export type NavigationOrder = Record<OrderGroup,string[]> & {version:1;spaceNames?:Record<string,string>};
 const spaceName=(value:unknown):string=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,24):'';
 export function normalizeOrder(raw:unknown):NavigationOrder {
   const value=(raw&&typeof raw==='object'?raw:{}) as Partial<NavigationOrder>;
   const group=(key:OrderGroup)=>[...new Set([...(Array.isArray(value[key])?value[key]:[]),...defaults[key]])].filter(id=>defaults[key].includes(id));
   const spaceNames=Object.fromEntries(defaults.spaces.map(id=>[id,spaceName(value.spaceNames?.[id])]).filter(([,name])=>name));
-  return {version:1,spaces:group('spaces'),shortcuts:group('shortcuts'),...(Object.keys(spaceNames).length?{spaceNames}:{})};
+  return {version:1,spaces:group('spaces'),shortcuts:group('shortcuts'),reader:group('reader'),rss:group('rss'),...(Object.keys(spaceNames).length?{spaceNames}:{})};
 }
 /** Both navigation levels share a serialized, independent preference file. */
 export class NavigationPreferences {
@@ -18,6 +23,7 @@ export class NavigationPreferences {
   private preview?:{group:OrderGroup;order:string[]};
   constructor(raw:unknown,private save:(state:NavigationOrder)=>Promise<unknown>,private report:(error:unknown)=>void){this.state=normalizeOrder(raw);}
   order(group:OrderGroup):readonly string[]{return this.preview?.group===group?this.preview.order:this.state[group];}
+  first(group:OrderGroup):string{return this.state[group][0];}
   name(id:string,fallback:string):string{return this.state.spaceNames?.[id]??fallback;}
   rename(id:string,value:string):void{
     if(!defaults.spaces.includes(id))return;

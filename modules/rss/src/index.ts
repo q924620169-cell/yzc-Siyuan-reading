@@ -1,4 +1,5 @@
-import {getActiveTab,getAllTabs,openTab,showMessage,type Custom} from 'siyuan';
+import {getActiveTab,getAllTabs,openTab,showMessage,type Custom,type Plugin} from 'siyuan';
+import type {RoomShortcuts} from '../../../plugin/src/adapters/navigation-reorder';
 import {localDeviceID} from '../../../shared/light-sync.js';
 import {ReadingSync} from './reading-sync';
 import {Repository} from './storage';
@@ -30,8 +31,10 @@ export default class YzcRss extends ModuleContext {
   private widthTimer?:ReturnType<typeof setInterval>;
   private closed=false;
   private active=false;
+  private entryRequested=false;
   private layoutReady=false;
   private tabType='rss-reader';
+  constructor(owner:Plugin,private shortcuts:RoomShortcuts){super(owner);}
   private message=(text:string,error=false):void=>{if(!this.closed)showMessage(`RSS：${text}`,error?8000:4000,error?'error':'info');};
   private report=(error:unknown)=>this.message(error instanceof Error?error.message:String(error),true);
   async onload():Promise<void>{
@@ -62,7 +65,7 @@ export default class YzcRss extends ModuleContext {
       if(result.cache.state!=='ready'||result.plan.units.some(u=>result.cache.parts[u.id]===undefined))throw new Error('中文正文尚未完整翻译，未创建 未分类文档，请稍后重试。');
       const content=translatedContent(result,false);return{title:content.title,html:readerHtml(content.html)};
     });
-    this.view=new RssView({repo:this.repo,service:this.service,cache:this.cache,inbox,translation:this.translation,
+    this.view=new RssView({repo:this.repo,service:this.service,cache:this.cache,inbox,translation:this.translation,shortcuts:this.shortcuts,
       bridge:()=>this.bridge?.current,message:this.message,reschedule:()=>this.reschedule()});
     document.addEventListener('click',event=>{
       const target=event.target as Element;
@@ -77,7 +80,7 @@ export default class YzcRss extends ModuleContext {
       isActive:()=>!!this.tab && getActiveTab()?.id===this.tab.tab.id,
       open:()=>this.openReader(),
       close:()=>this.closeReader(),
-      active:value=>{this.active=value;this.dock?.setActive(value);this.updateCounter();},
+      active:value=>{this.entryRequested=value&&!this.active;this.active=value;this.dock?.setActive(value);this.updateCounter();},
       reselect:()=>this.view?.reselect(),
     },available=>this.setAvailable(available));
     this.bridge.connect();
@@ -139,6 +142,7 @@ export default class YzcRss extends ModuleContext {
     if(this.closed||!this.bridge?.current)return;
     if(this.opening)return this.opening;
     this.opening=(async()=>{
+      if(this.entryRequested){this.entryRequested=false;this.view?.openLanding();}
       if(this.tab&&(this.tab.element as HTMLElement).isConnected){
         this.tab.tab.parent.switchTab(this.tab.tab.headElement);this.view?.syncHost();return;
       }

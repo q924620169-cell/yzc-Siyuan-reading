@@ -11,13 +11,19 @@ import {renderSettings} from './settings';
 import {readerHtml} from './reader-format';
 import {HostTypography} from './host-typography';
 import {translatedContent,type TranslationService,type TranslationResult} from '../translation';
-interface Options {repo:Repository;service:RssService;cache:ImageCache;inbox:Inbox;translation?:TranslationService;bridge:()=>InlBridge|undefined;message:(text:string,error?:boolean)=>void;reschedule:()=>void}
+import type {RoomShortcuts} from '../../../../plugin/src/adapters/navigation-reorder';
+interface Options {repo:Repository;service:RssService;cache:ImageCache;inbox:Inbox;translation?:TranslationService;shortcuts?:RoomShortcuts;bridge:()=>InlBridge|undefined;message:(text:string,error?:boolean)=>void;reschedule:()=>void}
 interface Position {top:number;anchor?:string;offset?:number}
 interface ReadingState {list:Position;page:number;article?:string;reader:number}
 type Card=HTMLElement & {loadPreview?:()=>void;imageToken?:number;wanted?:string;started?:boolean};
+const browseModes=[['all','全部文章','all-articles'],['later','稍后看','later-nav'],['history','阅读历史','history']] as const;
 export class RssView {
   private typography=new HostTypography();
   readonly sidebar=el('aside','rss-sidebar');
+  private readonly navBody=el('div','rss-nav-content');
+  private readonly browse=el('nav','rss-browse-nav yzc-room-shortcuts');
+  private readonly browseButtons=new Map<string,HTMLButtonElement>();
+  private unbindBrowse?:()=>void;
   private content?:HTMLElement;private scroll?:HTMLElement;private filter=allFilter();private draft?:Filter;
   private collapsed=new Set<string>();private beforeCollapsed?:Set<string>;
   private screen:'list'|'reader'='list';private selected?:Article;private body?:ArticleBody;
@@ -33,6 +39,14 @@ export class RssView {
   private reloads=new Map<string,Promise<void>>();private activityTimer?:ReturnType<typeof setTimeout>;private activityKey='';private activityStarted=0;private listActive=false;
   private unsubscribeRefresh=()=>{};private unsubscribeTranslation=()=>{};private renderedParts=new Map<string,string>();private focusFrame=0;
   constructor(private options:Options){
+    this.filter.mode=this.firstBrowseMode();
+    this.sidebar.append(this.navBody);this.navBody.append(this.browse);
+    for(const [mode,label,asset] of browseModes){
+      const b=button('',()=>this.navigate({...allFilter(),mode,tags:mode==='history'?[]:[...this.filter.tags]}),'rss-nav-item rss-browse-item');
+      const slot=el('span','rss-nav-icon');slot.setAttribute('aria-hidden','true');slot.append(rssIcon(asset));
+      b.title=label;b.append(slot,el('span','',label));this.browse.append(b);this.browseButtons.set(mode,b);
+    }
+    this.unbindBrowse=options.shortcuts?.bind(this.browse,this.browseButtons);
     this.observedIds=new Set(options.repo.state.articles.map(a=>a.id));
     this.unsubscribe=options.repo.subscribe(()=>{
       const s=options.repo.state,signature=JSON.stringify([this.navigationSignature(),s.articles.map(a=>[a.id,a.title,a.summary,a.author,a.published,a.tags,a.cover,a.previewCover,a.later]),s.imports,s.history.map(h=>[h.articleId,h.openedAt]),s.sharedArticles]);if(signature===this.signature)return;
@@ -104,12 +118,19 @@ export class RssView {
     if(this.screen==='list'&&!this.draft&&this.filterKey(filter)===this.filterKey())return;
     this.select(filter,keepSidebar,false,false);
   }
+  private firstBrowseMode(){return browseModes.find(([mode])=>mode===this.options.shortcuts?.first())?.[0]??'all';}
+  openLanding():void{
+    this.closeSettings?.();this.closeTags?.();
+    this.collapsed=this.beforeCollapsed??this.collapsed;this.beforeCollapsed=undefined;
+    this.navigate({...allFilter(),mode:this.firstBrowseMode()});
+  }
   private navigationSignature():string{const s=this.options.repo.state;return JSON.stringify([s.sources.map(x=>[x.id,x.title,sourceGroups(x),x.tags,x.error,x.paused]),s.groups,s.tags]);}
   private renderSidebar():void{
     this.sidebarSignature=this.navigationSignature();
-    const s=this.options.repo.state,activeSources=s.sources.filter(source=>!source.paused),nav=this.sidebar,top=nav.scrollTop;nav.replaceChildren();
-    const body=el('div','rss-nav-content'),browse=el('nav','rss-browse-nav');nav.append(body);body.append(browse);
-    for(const [mode,label,asset] of [['all','全部文章','all-articles'],['later','稍后看','later-nav'],['history','阅读历史','history']] as const){const b=button('',()=>this.navigate({...allFilter(),mode,tags:mode==='history'?[]:[...this.filter.tags]}),'rss-nav-item rss-browse-item'),slot=el('span','rss-nav-icon');slot.setAttribute('aria-hidden','true');slot.append(rssIcon(asset));b.append(slot,el('span','',label));b.setAttribute('aria-current',String(this.filter.mode===mode&&!this.draft));browse.append(b);}
+    const s=this.options.repo.state,activeSources=s.sources.filter(source=>!source.paused),nav=this.sidebar,top=nav.scrollTop,body=this.navBody;
+    // Keep the browse rows mounted during feed updates so an active drag is uninterrupted.
+    while(this.browse.nextElementSibling)this.browse.nextElementSibling.remove();
+    for(const [mode,button] of this.browseButtons)button.setAttribute('aria-current',String(this.filter.mode===mode&&!this.draft));
     const sourcesHead=el('div','rss-nav-section');
     if(this.draft){sourcesHead.append(button('取消自选',()=>{this.draft=undefined;this.collapsed=this.beforeCollapsed??this.collapsed;this.beforeCollapsed=undefined;this.renderSidebar();},'rss-text-button'),button('完成筛选',()=>{const draft=this.draft!;this.beforeCollapsed=undefined;this.select(draft);},'rss-text-button'));body.append(sourcesHead);}
     else{sourcesHead.append(el('span','rss-nav-label','来源 / 作者'));if(activeSources.length)sourcesHead.append(button('自选',()=>{this.beforeCollapsed=new Set(this.collapsed);this.draft={mode:'custom',sourceIds:sourceIdsFor(this.filter,activeSources),tags:[...this.filter.tags]};this.renderSidebar();},'rss-text-button'));body.append(sourcesHead);}
@@ -391,5 +412,5 @@ export class RssView {
     const result=await this.options.service.refresh(sourceIdsFor(this.filter,this.options.repo.state.sources));this.options.message(`${result.total-result.failed-result.skipped} 个来源已刷新${result.failed?`，${result.failed} 个失败`:''}${result.skipped?`，${result.skipped} 个等待重试`:'。'}`,result.failed>0);
   }
   reselect():void{void this.refresh().catch(this.report);}
-  dispose():void{this.closed=true;clearTimeout(this.activityTimer);this.unsubscribeRefresh();this.unsubscribeTranslation();this.unsubscribe();this.closeSettings?.();this.imageObserver?.disconnect();this.sidebar.remove();this.detach();this.typography.dispose();this.cardNodes.clear();}
+  dispose():void{this.closed=true;this.unbindBrowse?.();clearTimeout(this.activityTimer);this.unsubscribeRefresh();this.unsubscribeTranslation();this.unsubscribe();this.closeSettings?.();this.imageObserver?.disconnect();this.sidebar.remove();this.detach();this.typography.dispose();this.cardNodes.clear();}
 }

@@ -23,6 +23,7 @@ import { ToolBridge } from './adapters/tool-bridge';
 import { SpaceNavigation } from './adapters/space-navigation';
 import { DocumentNavigation } from './adapters/document-navigation';
 import {NavigationPreferences,ORDER_KEY} from './navigation-order';
+import {roomShortcuts} from './adapters/navigation-reorder';
 import Reader from '../../modules/reader/src/index.js';
 import Rss from '../../modules/rss/src/index';
 import {migrateModules} from '../../shared/storage-migration';
@@ -80,7 +81,9 @@ export default class YZCPlugin extends Plugin {
     catch(error){this.report(error);}
     if (this.disposed) return;
     try {
-      this.reader = new Reader(this); this.rss = new Rss(this);
+      this.navigation=new NavigationPreferences(this.navigationState,state=>this.saveData(ORDER_KEY,state),this.report);
+      this.reader = new Reader(this,roomShortcuts(this.navigation,'reader'));
+      this.rss = new Rss(this,roomShortcuts(this.navigation,'rss'));
       await this.reader.onload();
       if(this.disposed)return;
       await this.rss.onload();
@@ -132,7 +135,6 @@ export default class YZCPlugin extends Plugin {
     this.tree.configureFocus(false);
     this.counts.configure(this.preferences.notebookCounts);
     this.windows = new WindowAdapter(windowHost(this), this.windowState, state => this.saveWindows(state), this.report);
-    this.navigation=new NavigationPreferences(this.navigationState,state=>this.saveData(ORDER_KEY,state),this.report);
     this.spaces = new SpaceNavigation(this.windows,document,this.navigation);
     const inbox = new InboxNotebook(this);
     this.documents = new DocumentNavigation(this,()=>this.windows?.selectDocuments(),this.report,document,this.navigation,inbox);
