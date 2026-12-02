@@ -41,11 +41,17 @@ export class Library{
       else await this.saveConfig();
     }catch(error){this.config.lists=previous;throw error;}
   }
-  async setMembership(name,selection){
-    for(const book of this.books){
-      if(!selection.has(book.id)||selection.get(book.id)===book.lists.includes(name))continue;
-      await this.update(book,{lists:selection.get(book.id)?[...book.lists,name]:book.lists.filter(list=>list!==name)});
-    }
+  setMembership(name,selection){
+    return this.enqueue(async()=>{
+      const changed=new Set();
+      for(const book of this.books){
+        const checked=selection.get(book.id);
+        if(checked===undefined||this.deleted?.has(book.id)||checked===book.lists.includes(name))continue;
+        await this.update(book,{lists:checked?[...book.lists,name]:book.lists.filter(list=>list!==name)});
+        changed.add(book.id);
+      }
+      return changed;
+    });
   }
   async renameList(name,next){
     const lists=[...new Set([...this.config.lists,...this.books.flatMap(book=>book.lists)])];

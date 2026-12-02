@@ -49,7 +49,7 @@ export default class Reader extends ModuleContext{
  report=e=>showMessage('书房：'+(e.message||String(e)),8000,'error');
  acceptBridge(bridge){if(bridge.version!==1||this.bridge===bridge)return;this.unregister?.();this.bridge=bridge;this.unregister=bridge.register({id:'yzc-Reader',title:'书房',isActive:()=>this.isRoomTab(this.host.getActiveTab()),open:()=>this.openTab(),close:()=>this.closeTab(),active:active=>this.setDock(active),reselect:()=>{if(!this.ui.current)this.ui.shelf();}});}
  setDock(active){
-  if(!active)this.entryRequested=false;
+  if(!active){this.entryRequested=false;this.ui.listDrag.cancel();}
   else if(this.layoutReady&&!this.host.active)this.entryRequested=true;
   this.host.setActive(active);
  }

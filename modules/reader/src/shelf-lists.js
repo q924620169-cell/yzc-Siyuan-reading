@@ -196,7 +196,7 @@ export const shelfListMethods = {
     if (!books.length) return;
     modal('管理书籍', (body, footer, close) => {
       const search = field('搜索藏书', '', 'search');
-      const choices = el('div', 'yr-checks yr-book-choices');
+      const choices = el('div', 'yr-book-choices');
       const status = el('p', 'yr-inline-error');
       status.setAttribute('role', 'alert');
       const empty = el('p', 'yr-muted', '没有找到匹配的藏书');
@@ -205,9 +205,14 @@ export const shelfListMethods = {
         const input = el('input');
         input.type = 'checkbox';
         input.checked = book.lists.includes(name);
-        row.append(input, el('span', '', book.title), el('small', 'yr-muted', book.author));
+        const info = el('span', 'yr-book-choice-info');
+        const title = el('span', '', book.title);
+        title.title = book.title;
+        info.append(title);
+        if (book.author) info.append(el('small', 'yr-muted', book.author));
+        row.append(input, info);
         choices.append(row);
-        return {row, input, id: book.id, text: `${book.title} ${book.author}`.toLowerCase()};
+        return {row, input, id: book.id, checked: input.checked, text: `${book.title} ${book.author}`.toLowerCase()};
       });
       choices.append(empty);
       empty.hidden = true;
@@ -229,7 +234,7 @@ export const shelfListMethods = {
         dialog.dataset.busy = 'true';
         status.textContent = '';
         try {
-          await this.library.setMembership(name, new Map(rows.map(({id, input}) => [id, input.checked])));
+          await this.library.setMembership(name, new Map(rows.filter(({input, checked}) => input.checked !== checked).map(({id, input}) => [id, input.checked])));
           dialog.dataset.busy = 'false';
           close();
           this.shelf();
@@ -248,13 +253,31 @@ export const shelfListMethods = {
   async removeFromList(book, name) {
     await this.library.setMembership(name, new Map([[book.id, false]]));
     this.shelf();
+    this.showListUndo('已从书单移除', book, name, true);
+  },
+
+  async addToList(book, name) {
+    if (!this.lists().includes(name)) return;
+    const changed = await this.library.setMembership(name, new Map([[book.id, true]]));
+    if (!changed.has(book.id)) return;
+    const message = `已添加到「${name}」`;
+    if (this.current || this.database || !this.shelfArea?.checkVisibility()) {
+      this.notify?.(message, 2500);
+      return;
+    }
+    this.renderSidebar();
+    this.renderBooks();
+    this.showListUndo(message, book, name, false);
+  },
+
+  showListUndo(message, book, name, restoreMembership) {
     this.shelfUndo?.remove();
     clearTimeout(this.shelfUndoTimer);
     const undo = this.shelfUndo = el('div', 'yr-shelf-undo');
-    const label = el('span', '', '已从书单移除');
+    const label = el('span', '', message);
     label.setAttribute('role', 'status');
     undo.append(label, button('撤销', async () => {
-      if (this.lists().includes(name)) await this.library.setMembership(name, new Map([[book.id, true]]));
+      if (this.lists().includes(name)) await this.library.setMembership(name, new Map([[book.id, restoreMembership]]));
       undo.remove();
       this.shelf();
     }));

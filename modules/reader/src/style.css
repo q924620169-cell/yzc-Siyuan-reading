@@ -64,9 +64,22 @@
 .yr-list-settings{display:flex;flex-direction:column;align-items:stretch}
 .yr-list-settings>.yr-button{justify-content:flex-start}
 .yr-list-settings>.yr-button:last-child{color:var(--b3-theme-error)}
-.yr-book-choices{max-height:45vh;overflow:auto}
+.yr-book-choices{display:flex;flex-direction:column;gap:2px;max-height:45vh;overflow:auto;padding:4px;border:1px solid var(--b3-border-color);border-radius:7px}
+.yr-book-choices>label{display:grid;grid-template-columns:16px minmax(0,1fr);align-items:center;gap:10px;padding:8px;border-radius:5px;cursor:pointer}
+.yr-book-choices>label:hover{background:var(--b3-list-hover)}
+.yr-book-choices>label:focus-within{outline:1px solid var(--b3-theme-primary);outline-offset:-1px}
 .yr-book-choices>label[hidden]{display:none}
-.yr-book-choices>label>span{flex:1}
+.yr-book-choice-info{display:grid;min-width:0;gap:3px;font-size:13px}
+.yr-book-choice-info>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.yr-book-choices>p{margin:8px}
+.yr-book[data-list-dragging]>.yr-cover{opacity:.58}
+.yr-book-drag-preview{position:fixed;left:0;top:0;width:64px;height:96px;overflow:hidden;pointer-events:none;z-index:1000;border-radius:5px;background:var(--b3-theme-surface);box-shadow:0 6px 18px rgb(0 0 0 / .24);will-change:transform}
+.yr-book-drag-preview .yr-cover{height:100%;width:100%;margin:0;transform:none!important}
+.yr-book-drag-preview .yr-cover::after{display:none}
+.yr-list-card[data-book-drop=ready]{outline:2px solid var(--b3-theme-primary);outline-offset:-2px;background:color-mix(in srgb,var(--b3-theme-primary) 10%,var(--b3-theme-background))}
+.yr-list-card[data-book-drop=existing]{outline:1px dashed var(--b3-theme-on-surface);outline-offset:-2px}
+:root[data-yr-dragging-book],:root[data-yr-dragging-book] :is(.yr-root,.yr-sidebar) *{cursor:grabbing!important;user-select:none}
+.yr-book img{-webkit-user-drag:none}
 .yr-empty-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:12px}
 .yr-empty-actions>.yr-button{border:1px solid var(--b3-border-color);padding:8px 14px;min-height:38px;border-radius:7px}
 .yr-empty-actions>.yr-button:last-child{background:var(--b3-theme-surface)}
