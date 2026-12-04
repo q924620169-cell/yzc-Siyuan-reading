@@ -5,6 +5,7 @@ import {ReadingSync} from './reading-sync';
 import {Repository} from './storage';
 import {kernelClient,RemoteClient,pluginDataIO} from './kernel';
 import {ImageCache} from './cache';
+import {SourceIcons} from './icons';
 import {RssService} from './service';
 import {Inbox} from './inbox';
 import {permanentCover} from './assets';
@@ -21,6 +22,7 @@ export default class YzcRss extends ModuleContext {
   private service?:RssService;
   private translation?:TranslationService;
   private cache?:ImageCache;
+  private icons?:SourceIcons;
   private bridge?:BridgeClient;
   private view?:RssView;
   private dock?:DockNavigation;
@@ -60,12 +62,13 @@ export default class YzcRss extends ModuleContext {
     this.translation=new TranslationService(this.repo,new IndexTranslator(api,this.stop.signal));
     this.translation.connect(this.service);
     this.cache=new ImageCache(this.repo,remote,api,this.stop.signal);
+    this.icons=new SourceIcons(this.repo,remote,this.service.apiSources);
     const inbox=new Inbox(this.repo,this.service,api,()=>this.bridge?.current,permanentCover(this.cache,this.stop.signal),async(article,body)=>{
       const result=await this.translation!.translate(article,body,undefined,'inbox');
       if(result.cache.state!=='ready'||result.plan.units.some(u=>result.cache.parts[u.id]===undefined))throw new Error('中文正文尚未完整翻译，未创建 未分类文档，请稍后重试。');
       const content=translatedContent(result,false);return{title:content.title,html:readerHtml(content.html)};
     });
-    this.view=new RssView({repo:this.repo,service:this.service,cache:this.cache,inbox,translation:this.translation,shortcuts:this.shortcuts,
+    this.view=new RssView({repo:this.repo,service:this.service,cache:this.cache,icons:this.icons,inbox,translation:this.translation,shortcuts:this.shortcuts,
       bridge:()=>this.bridge?.current,message:this.message,reschedule:()=>this.reschedule()});
     document.addEventListener('click',event=>{
       const target=event.target as Element;

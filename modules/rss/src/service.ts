@@ -1,7 +1,8 @@
-import {ApiSources,type ApiServiceConfig} from './api-source';
+import {ApiSources,type ApiServiceConfig,type DirectoryEntry,type OpenedBody} from './api-source';
 import {canonicalUrl,digest,findIdentity,sourceGroups,mergeArticles,quality,type Source,type Article,type ArticleBody} from './model';
 import {parseOpml} from './feed';
 import {extractPage,firstBodyImage,pageCover,sameImage,plain,safeHtml} from './content';
+import {readableText} from './api-source';
 import {header,type RemoteClient} from './kernel';
 import {withWorkspaceLock,type Repository} from './storage';
 import {SourceRegistry,resolveInput,type Discovery,type SubscriptionCandidate,type SubscriptionPlan} from './sources';
@@ -15,7 +16,7 @@ export function betterBody(old:ArticleBody|undefined,next:ArticleBody):ArticleBo
   if(quality(next.kind)===quality(old.kind)&&plain(next.html).length<plain(old.html).length)return old;
   return next;
 }
-interface Prepared {source:Source;items:Discovery['items']}
+interface Prepared {source:Source;items:Discovery['items'];unready?:string[]}
 export class RssService {
   private refreshListeners=new Set<()=>void>();
   private refreshScopes=new Map<string,string[]>();
@@ -27,7 +28,8 @@ export class RssService {
   private refreshing=new Map<string,Promise<{failed:number;total:number;skipped:number}>>();
   private sourceRefreshes=new Map<string,Promise<'ok'|'failed'|'skipped'>>();
   private activeRefreshes=0;private refreshWaiters:(()=>void)[]=[];
-  private reads=new Map<string,Promise<ArticleBody>>();
+  private reads=new Map<string,Promise<OpenedBody>>();
+  private hotCache=new Map<string,{at:number;order:Promise<Map<string,number>>}>();
   private previews=new Map<string,Promise<string|undefined>>();
   private previewQueue:Promise<void>[]=[];
   private previewCursor=0;
@@ -35,10 +37,10 @@ export class RssService {
   private closed=false;
   readonly apiSources:ApiSources;
   constructor(readonly repo:Repository,private remote:RemoteClient,private registry=new SourceRegistry()){this.apiSources=new ApiSources(repo,remote);}
-  async addApi(serviceId:string,choices:{id:string;name:string;category?:string;platform?:string}[],group:string|string[],listUrl?:string):Promise<void>{
-    const prepared:Prepared[]=[];for(const choice of choices){const id=await digest("api:"+serviceId+":"+choice.id);if(this.repo.state.sources.some(s=>s.id===id))continue;const c=await this.apiSources.config(serviceId),source:Source={id,url:c.baseUrl,title:choice.name,group:(Array.isArray(group)?group[0]:group)||"未分组",groups:Array.isArray(group)?group:[group].filter(Boolean),tags:[],type:"api",api:{serviceId,sourceKey:choice.id,category:choice.category,platform:choice.platform,listUrl}};const result=await this.apiSources.listing(source);source.api!.cursor=result.cursor;prepared.push({source,items:result.items});}await this.commit(prepared,true);
+  async addApi(serviceId:string,choices:{id:string;name:string;category?:string;platform?:string;siteUrl?:string;autoRewrite?:boolean}[],group:string|string[],listUrl?:string):Promise<void>{
+    const prepared:Prepared[]=[];for(const choice of choices){const id=await digest("api:"+serviceId+":"+choice.id);if(this.repo.state.sources.some(s=>s.id===id))continue;const c=await this.apiSources.config(serviceId),source:Source={id,url:c.baseUrl,title:choice.name,group:(Array.isArray(group)?group[0]:group)||"未分组",groups:Array.isArray(group)?group:[group].filter(Boolean),tags:[],type:"api",siteUrl:choice.siteUrl,api:{serviceId,sourceKey:choice.id,category:choice.category,platform:choice.platform,listUrl,autoRewrite:choice.autoRewrite}};const result=await this.apiSources.listing(source);source.api!.cursor=result.cursor;source.api!.waiting=result.waiting;prepared.push({source,items:result.items,unready:result.unready});}await this.commit(prepared,true);
   }
-  async moreApi(id:string):Promise<void>{const source=this.repo.state.sources.find(s=>s.id===id);if(!source?.api||source.paused)return;const r=await this.apiSources.listing(source,true);await this.commit([{source:{...source,api:{...source.api,cursor:r.cursor}},items:r.items}]);}
+  async moreApi(id:string):Promise<void>{const source=this.repo.state.sources.find(s=>s.id===id);if(!source?.api||source.paused)return;const r=await this.apiSources.listing(source,true);await this.commit([{source:{...source,api:{...source.api,cursor:r.cursor,waiting:r.waiting}},items:r.items}]);}
   async setSourcePaused(id:string,paused:boolean):Promise<void>{
     await withWorkspaceLock('ingestion',()=>this.repo.update(s=>{
       const source=s.sources.find(x=>x.id===id);
@@ -100,7 +102,10 @@ export class RssService {
       if(this.closed)throw Error('RSS 已关闭。');
       await this.repo.load();
       const usable=prepared.filter(p=>adding?!this.repo.state.sources.some(s=>s.id===p.source.id):this.repo.state.sources.some(s=>s.id===p.source.id&&!s.paused));
-      const articles=[...this.repo.state.articles],positions=new Map(articles.map((a,i)=>[a.id,i]));const incoming:Article[]=[];
+      const articles=[...this.repo.state.articles],positions=new Map(articles.map((a,i)=>[a.id,i]));const incoming:Article[]=[],dropped=new Set<string>();
+      // Upstream now reports these podcast entries as not readable. Only unread, unkept copies leave the list.
+      for(const p of usable)for(const id of p.unready??[]){const a=articles.find(x=>x.id===id);if(!a||a.later||a.importedId||this.repo.state.imports[id])continue;
+        const body=await this.repo.body(id);if(readableText(body?.api?.rewrite?.html)||readableText(body?.api?.translation?.html))continue;dropped.add(id);}
       for(const p of usable)for(const item of p.items){
         const matched=item.article.api?articles.find(a=>a.sourceId===item.article.sourceId&&a.api?.entryId===item.article.api!.entryId):findIdentity(articles.filter(a=>!a.api),item.article),id=matched?.id??item.article.id;
         const previous=await this.repo.body(id),chosen=betterBody(previous,item.body);if(previous?.api)chosen.api=previous.api;
@@ -121,10 +126,11 @@ export class RssService {
           else if(live)Object.assign(live,{api:p.source.api,etag:p.source.etag,modified:p.source.modified,fetchedAt:p.source.fetchedAt,error:undefined,failures:0,retryAfter:undefined});
         }
         const liveIds=new Set(s.sources.map(x=>x.id));
-        s.articles=mergeArticles(s.articles,incoming.filter(a=>liveIds.has(a.sourceId)));
+        s.articles=mergeArticles(s.articles.filter(a=>!dropped.has(a.id)),incoming.filter(a=>liveIds.has(a.sourceId)));
         s.groups=[...new Set([...s.groups,...s.sources.flatMap(sourceGroups)])];
         s.tags=[...new Set([...s.tags,...s.sources.flatMap(x=>x.tags),...incoming.flatMap(x=>x.tags)])];
       });
+      for(const id of dropped)await this.repo.removeBody(id);
       this.articlesChanged?.([...new Set(incoming.map(a=>a.id))].map(id=>this.repo.state.articles.find(a=>a.id===id)!).filter(Boolean));
       return usable.length;
     });
@@ -150,7 +156,8 @@ export class RssService {
           if(this.closed||(source.retryAfter??0)>Date.now())return 'skipped' as const;
           try{
           const started=performance.now();this.trace?.({event:'feedDiscoveryStart',url:source.url,t:started,at:Date.now()});
-          if(source.api){const result=await this.apiSources.listing(source);await this.commit([{source:{...source,fetchedAt:Date.now(),api:{...source.api,cursor:result.cursor}},items:result.items}]);return 'ok' as const;}
+          if(source.api){await this.apiSources.enrich([source]);const live=this.repo.state.sources.find(s=>s.id===source.id);if(!live?.api)return'skipped' as const;
+            const result=await this.apiSources.listing(live);await this.commit([{source:{...live,fetchedAt:Date.now(),api:{...live.api,cursor:result.cursor,waiting:result.waiting}},items:result.items,unready:result.unready}]);return 'ok' as const;}
           const response=await this.remote.get(source.url,{...(source.etag?{'If-None-Match':source.etag}:{}),...(source.modified?{'If-Modified-Since':source.modified}:{})});
           if(response.status===304){
             await this.repo.update(s=>{const live=s.sources.find(x=>x.id===source.id);if(live)Object.assign(live,{fetchedAt:Date.now(),error:undefined,failures:0,retryAfter:undefined});});
@@ -176,17 +183,38 @@ export class RssService {
   async prune():Promise<void>{
     const deadline=Date.now()-this.repo.state.settings.retentionDays*86400_000;
     const ids:string[]=[];
+    // Articles without a publish date age from when they were first fetched; the publish date itself is never invented.
+    const stamp=(a:Article)=>a.published>0?a.published:a.fetchedAt??a.records?.find(r=>r.discoveredAt>0)?.discoveredAt??0;
     await withWorkspaceLock('ingestion',async()=>{
       await this.repo.update(s=>{const stopped=new Set(s.sources.filter(source=>source.paused).map(source=>source.id));s.articles=s.articles.filter((a,index)=>{
-        const remove=!a.later&&!a.importedId&&!s.imports[a.id]&&!(a.sourceIds??[a.sourceId]).some(id=>stopped.has(id))&&((a.published>0&&a.published<deadline)||index>=10000);
+        const remove=!a.later&&!a.importedId&&!s.imports[a.id]&&!(a.sourceIds??[a.sourceId]).some(id=>stopped.has(id))&&((stamp(a)>0&&stamp(a)<deadline)||index>=10000);
         if(remove)ids.push(a.id);return !remove;
       });});
       for(const id of ids)await this.repo.removeBody(id);
     });
   }
-  read(article:Article):Promise<ArticleBody>{
-    const pending=this.reads.get(article.id);if(pending)return pending;
-    const job=this.loadArticle(article).finally(()=>this.reads.delete(article.id));this.reads.set(article.id,job);return job;
+  async read(article:Article):Promise<ArticleBody>{return (await this.open(article)).done;}
+  /** Opening starts from the local cache; network work settles in the background and never blocks the first paint. */
+  open(input:Article):Promise<OpenedBody>{
+    const pending=this.reads.get(input.id);if(pending)return pending;
+    const job=this.openArticle(input).finally(()=>this.reads.delete(input.id));this.reads.set(input.id,job);return job;
+  }
+  /** Upstream hot ranks, keyed by article id. Articles without a rank are left to the caller, never scored. */
+  hotOrder(sources:Source[]):Promise<Map<string,number>>{
+    const api=sources.filter(s=>s.api&&!s.paused),key=JSON.stringify(api.map(s=>s.id).sort());
+    if(!api.length)return Promise.resolve(new Map());
+    const hit=this.hotCache.get(key);if(hit&&Date.now()-hit.at<5*60000)return hit.order;
+    const entry={at:Date.now(),order:(async()=>{const out=new Map<string,number>();for(const row of await this.apiSources.hot(api)){const source=this.repo.state.sources.find(s=>s.id===row.source.id);if(source?.api)out.set(await digest('api:'+source.id+':'+row.key),row.rank);}return out;})()};
+    entry.order.catch(()=>{if(this.hotCache.get(key)===entry)this.hotCache.delete(key);});
+    this.hotCache.set(key,entry);if(this.hotCache.size>12)this.hotCache.delete(this.hotCache.keys().next().value!);
+    return entry.order;
+  }
+  private async openArticle(input:Article):Promise<OpenedBody>{
+    await this.repo.load();const article=this.repo.state.articles.find(a=>a.id===input.id)??input;
+    let body=await this.repo.body(article.id)??{html:safeHtml(article.summary,article.url),kind:'summary' as const};
+    if(article.later)body=betterBody(body,await this.repo.savedBody(article.id)??body);
+    if(article.api)return this.apiSources.open(article,body);
+    const done=this.loadPage(article,body).catch(()=>body);return{first:done,done};
   }
   preview(article:Article,renew=false):Promise<string|undefined>{
     const live=this.repo.state.articles.find(a=>a.id===article.id)??article;
@@ -216,11 +244,7 @@ export class RssService {
     }).finally(()=>this.previews.delete(live.id));
     this.previewQueue[lane]=job.then(()=>{});this.previews.set(live.id,job);return job;
   }
-  private async loadArticle(input:Article):Promise<ArticleBody>{
-    await this.repo.load();const article=this.repo.state.articles.find(a=>a.id===input.id)??input;
-    let body=await this.repo.body(article.id)??{html:safeHtml(article.summary,article.url),kind:'summary' as const};
-    if(article.later)body=betterBody(body,await this.repo.savedBody(article.id)??body);
-    if(article.api){try{return await this.apiSources.body(article,body);}catch{return body;}}
+  private async loadPage(article:Article,body:ArticleBody):Promise<ArticleBody>{
     if(body.checkedPage||!article.url||(article.contentFetch?.retryAfter??0)>Date.now())return body;
     let page:ReturnType<typeof extractPage>;
     try{

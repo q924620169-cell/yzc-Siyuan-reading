@@ -1,8 +1,15 @@
+export interface ApiSource {serviceId:string;sourceKey:string;listUrl?:string;cursor?:string;platform?:string;category?:string;
+  /** Upstream directory metadata. autoRewrite marks podcasts whose readable text only exists as a generated rewrite. */
+  siteUrl?:string;autoRewrite?:boolean;
+  /** Entries seen in the last listing that have no readable body yet; they are not stored as articles. */
+  waiting?:number}
 export interface Source {
   id: string; url: string; title: string; group: string; groups?:string[]; tags: string[];
   etag?: string; modified?: string; fetchedAt?: number; error?: string;
   type?: string; failures?: number; retryAfter?: number; paused?:boolean;
-  api?:{serviceId:string;sourceKey:string;listUrl?:string;cursor?:string;platform?:string;category?:string};
+  /** Human site address used for source icons; absent for feeds that declare none. */
+  siteUrl?:string;
+  api?:ApiSource;
 }
 /** Legacy group remains a first-membership compatibility mirror; groups is authoritative when present. */
 export function sourceGroups(source:Pick<Source,'group'|'groups'>):string[]{return [...new Set((source.groups??(source.group?[source.group]:[])).map(g=>g.trim()).filter(Boolean))];}
@@ -20,11 +27,12 @@ export interface Article {
   fingerprint?:string; contentFetch?:ContentFetch; contentVersion?:string; translation?:Translation;
   savedKind?:Article['contentKind'];
   previewCover?:string; coverFetch?:ContentFetch;
-  api?:{serviceId:string;entryId:string;version?:string};titleZh?:string;summaryZh?:string;
+  api?:{serviceId:string;entryId:string;version?:string;rewriteReady?:boolean;translationReady?:boolean};titleZh?:string;summaryZh?:string;
   remoteOnly?:boolean;
 }
-export interface ApiVersion {html?:string;title?:string;state:string;checkedAt:number;retryAt:number}
-export interface ArticleBody { html: string; kind: Article['contentKind']; checkedPage?: boolean;apiChoice?:'rewrite'|'translation'|'original';api?:{version?:string;serviceName:string;originalKind:string;rewrite?:ApiVersion;translation?:ApiVersion;error?:string;checkedAt:number} }
+/** stale keeps a still-readable upstream asset whose original has changed since it was generated. */
+export interface ApiVersion {html?:string;title?:string;state:string;checkedAt:number;retryAt:number;stale?:boolean}
+export interface ArticleBody { html: string; kind: Article['contentKind']; checkedPage?: boolean;apiChoice?:'rewrite'|'translation'|'original';api?:{version?:string;serviceName:string;originalKind:string;rewrite?:ApiVersion;translation?:ApiVersion;error?:string;reason?:string;checkedAt:number;bundled?:boolean} }
 export interface ImportRecord { notebook: string; path: string; documentId?: string; completed?: boolean; coverAsset?:string; language?:'zh-CN' }
 export interface CacheEntry { path: string; bytes: number; used: number; url: string }
 export interface ReadingHistory {articleId:string;openedAt:number;sourceId:string;title:string;url:string}
@@ -33,13 +41,23 @@ export interface RssState {
   imports: Record<string, ImportRecord>; cache: Record<string, CacheEntry>;
   history:ReadingHistory[];
   sharedArticles?:Article[];
-  settings: { refreshMinutes: number; cacheMB: number; retentionDays: number; inboxNotebook: string };
+  settings: { refreshMinutes: number; cacheMB: number; retentionDays: number; inboxNotebook: string; defaults?:number };
 }
 export interface Filter { mode: 'all' | 'later' | 'history' | 'group' | 'source' | 'custom'; value?: string; sourceIds: string[]; tags: string[] }
 export const allFilter = (): Filter => ({mode:'all',sourceIds:[],tags:[]});
+/** RSS is a temporary reading inbox: only articles moved into SiYuan are kept for good. */
+export const DEFAULTS={refreshMinutes:120,cacheMB:200,retentionDays:30} as const;
+const LEGACY_DEFAULTS={refreshMinutes:30,cacheMB:100,retentionDays:90} as const;
+/** One-time move of untouched legacy defaults; any value the user changed stays exactly as it is. */
+export function currentSettings(raw:RssState['settings']):RssState['settings']{
+  const {combinedLayout:_retiredLayout,...rest}=raw as RssState['settings'] & {combinedLayout?:unknown},settings:RssState['settings']={...DEFAULTS,...rest,inboxNotebook:rest.inboxNotebook??''};
+  if(raw.defaults===2)return settings;
+  for(const key of ['refreshMinutes','cacheMB','retentionDays'] as const)if(raw[key]===LEGACY_DEFAULTS[key])settings[key]=DEFAULTS[key];
+  return{...settings,defaults:2};
+}
 export const initialState = (): RssState => ({
   version:2,sources:[],articles:[],groups:[],tags:[],imports:{},cache:{},history:[],
-  settings:{refreshMinutes:30,cacheMB:100,retentionDays:90,inboxNotebook:''},
+  settings:{...DEFAULTS,inboxNotebook:'',defaults:2},
 });
 export function normalizeHistory(raw:unknown,articles:Article[]):ReadingHistory[]{
   const available=new Map(articles.map(a=>[a.id,a])),seen=new Set<string>();
@@ -54,13 +72,12 @@ export function readState(raw: unknown): RssState {
     throw new Error('本地 RSS 数据格式无法识别，已停止写入以保留原数据。');
   if (s.sources.some(x=>!x.id || !x.url || !Array.isArray(x.tags)||(x.groups!==undefined&&(!Array.isArray(x.groups)||x.groups.some(g=>typeof g!=='string')))) || s.articles.some(x=>!x.id || !x.sourceId || !Array.isArray(x.tags)))
     throw new Error('本地 RSS 数据损坏，未重置数据。');
-  const {combinedLayout:_retiredLayout,...settings}=s.settings as RssState['settings'] & {combinedLayout?:unknown};
   return {...s,version:2,history:normalizeHistory(s.history,s.articles),sources:s.sources.map(x=>({...x,type:x.type??'rss',groups:sourceGroups(x)})),
     articles:s.articles.map(a=>({...a,canonicalUrl:a.canonicalUrl??canonicalUrl(a.url),sourceType:a.sourceType??'rss',
       sourceIds:a.sourceIds??[a.sourceId],records:a.records??(a.sourceIds??[a.sourceId]).map(sourceId=>({
         sourceId,guid:sourceId===a.sourceId?a.guid:'',url:a.url,discoveredAt:a.fetchedAt??0,fetchedAt:a.fetchedAt??0})),
       contentFetch:a.contentFetch??{state:a.contentKind==='summary'?'pending':'available',attempts:0},
-      translation:a.translation??{state:'disabled'}})),settings:{...initialState().settings,...settings}};
+      translation:a.translation??{state:'disabled'}})),settings:currentSettings(s.settings)};
 }
 export function sourceIdsFor(filter: Filter, sources: Source[]): string[] {
   if (filter.mode === 'source') return sources.filter(s=>s.id===filter.value).map(s=>s.id);

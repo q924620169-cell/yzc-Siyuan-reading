@@ -119,7 +119,7 @@
 .rss-confirm button {margin-right:8px;}
 @container protyle-padding (width < 600px) {
   .rss-article-actions {margin-left:0;}
-  .rss-cover {width:124px;height:auto;}
+  .rss-card-body.has-cover {grid-template-columns:minmax(0,1fr) 104px;}
   .rss-form,.rss-source-edit {grid-template-columns:1fr;}
   .rss-form>* {grid-column:1!important;}
 }
@@ -357,3 +357,24 @@
 .rss-back.yzc-navigation-back{display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:20px}
 .rss-back.yzc-navigation-back svg{width:14px;height:14px;fill:currentColor;flex:none}
 @media(max-width:800px){.rss-page-actions{top:24px}}
+
+/* Reading experience: card layout, source icons and the latest / hot switch.
+   Backgrounds, radii, typography and list density above stay exactly as they were. */
+.rss-card-body {display:grid;grid-template-columns:minmax(0,1fr);gap:0 18px;align-items:stretch;}
+.rss-card-body.has-cover {grid-template-columns:minmax(0,1fr) clamp(120px,25.5%,196px);}
+.rss-card-main {min-width:0;display:flex;flex-direction:column;}
+.rss-card-open {display:block;align-items:initial;gap:0;flex:1;}
+/* The cover column is reserved while the image loads, so text never jumps when it arrives. */
+.rss-card-media {display:flex;align-items:stretch;position:relative;min-width:0;min-height:96px;border-radius:8px;background:color-mix(in srgb,var(--b3-theme-on-background) 6%,transparent);}
+.rss-card-media[hidden] {display:none;}
+.rss-cover {width:100%;height:auto;min-height:0;aspect-ratio:auto;max-width:none;max-height:100%;align-self:center;border-radius:8px;object-fit:contain;object-position:center;}
+@container protyle-padding (width < 420px) {
+  .rss-card-body.has-cover {grid-template-columns:minmax(0,1fr);}
+  .rss-card-media {display:none;}
+}
+.rss-source-icon {display:block;width:16px;height:16px;object-fit:contain;border-radius:3px;}
+.rss-sort-switch {display:inline-flex;align-items:center;margin-right:6px;padding:2px;border-radius:7px;background:color-mix(in srgb,var(--b3-theme-on-background) 7%,transparent);}
+.rss-sort-switch[hidden] {display:none;}
+.rss-sort-button {border:0;background:none;padding:3px 10px;border-radius:5px;font-family:var(--svs-font-ui,var(--b3-font-family));font-size:12px;line-height:18px;color:var(--b3-theme-on-surface);}
+.rss-sort-button[aria-pressed=true] {background:var(--b3-theme-background);color:var(--b3-theme-on-background);font-weight:600;}
+.rss-feed-head {padding-right:168px;}
