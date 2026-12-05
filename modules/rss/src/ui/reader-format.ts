@@ -22,8 +22,8 @@ function readingBlocks(root:Element):Node[]{
     return element.matches('article,section,header,main,div:not(.rss-bilingual-pair),span,a')?readingBlocks(element):[node];
   });
 }
-function pictures(block:Node):HTMLImageElement[]{
-  if(block.nodeType!==1)return [];
+function pictures(block:Node|undefined):HTMLImageElement[]{
+  if(block?.nodeType!==1)return [];
   const element=block as HTMLElement;
   if(element.matches('img'))return [element as HTMLImageElement];
   return element.textContent?.trim()||!element.matches('p,figure,picture')?[]:[...element.querySelectorAll('img')];
@@ -44,6 +44,23 @@ function removePicture(image:HTMLImageElement,root:Element):void {
   while(parent&&parent!==root&&parent.matches('p,figure,picture,a,span')&&!parent.textContent?.trim()&&!parent.querySelector('img,figcaption,video,audio,svg,math,hr')){
     const empty=parent;parent=empty.parentElement;empty.remove();
   }
+}
+
+/** A WeChat repost can insert its feed cover between the publisher card and the source's lead art. */
+export function repostedCover(root:HTMLElement,cover:string):HTMLImageElement|undefined {
+  const blocks=readingBlocks(root);
+  const index=blocks.findIndex(block=>pictures(block).length>0);
+  if(index<0)return;
+  const preamble=blocks.slice(0,index);
+  const credit=preamble.findIndex(block=>/^以下文章来源于\s*[:：]?\s*\S/.test(block.textContent?.trim()??''));
+  if(credit<0||preamble.length-credit>3||preamble.some(block=>headingText(block).length||(block.nodeType===1&&(block as Element).querySelector('img'))))return;
+  const [copy,...extra]=pictures(blocks[index]);
+  if(extra.length||copy.alt.trim()||!same(source(copy),cover))return;
+  const next=blocks[index+1];
+  const standfirst=next?.nodeType===1&&(next as Element).matches('p')&&!((next as Element).querySelector('img'))&&
+    (next.textContent?.trim().length??0)<=80;
+  const lead=pictures(next)[0]??pictures(standfirst?blocks[index+2]:undefined)[0];
+  if(lead&&source(lead)&&!same(source(lead),cover))return copy;
 }
 
 /** QMReader can prepend a bare media gallery that mirrors figures in the actual article. */
@@ -70,7 +87,9 @@ function removeMediaGallery(blocks:Node[],cover:string):boolean {
 }
 
 /** Only remove opening duplicates and adjacent illustrations. Prose and captions delimit later uses. */
-export function dedupeReaderBody(root:HTMLElement,titles:readonly string[],cover=''):string {
+export function dedupeReaderBody(root:HTMLElement,titles:readonly string[],cover='',repostCover=''):string {
+  const injected=repostCover?repostedCover(root,repostCover):undefined;
+  if(injected)removePicture(injected,root);
   const keys=new Set(titles.map(titleKey).filter(Boolean));
   const mirroredCover=removeMediaGallery(readingBlocks(root),cover);
   const blocks=readingBlocks(root);
