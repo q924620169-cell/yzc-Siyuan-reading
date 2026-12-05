@@ -1,24 +1,11 @@
 import './environment';import test from 'node:test';import assert from 'node:assert/strict';
-import {dedupeReaderBody,readerHtml,repostedCover} from '../src/ui/reader-format';import {Repository} from '../src/storage';import {RssService} from '../src/service';import {RemoteClient,type Kernel} from '../src/kernel';
+import {dedupeReaderBody,readerHtml} from '../src/ui/reader-format';import {Repository} from '../src/storage';import {RssService} from '../src/service';import {RemoteClient,type Kernel} from '../src/kernel';
 test('display removes source object placeholders without changing citation spacing, URLs or code',()=>{
  const html='<blockquote><p>Quote<br><br>– \uFFFC<strong><a href="https://example.org/@author">Any Author</a></strong></p></blockquote><code>\uFFFC</code>',d=new DOMParser().parseFromString(readerHtml(html),'text/html');assert.equal(d.querySelector('blockquote')!.textContent,'Quote– Any Author');assert.equal(d.querySelector('a')!.getAttribute('href'),'https://example.org/@author');assert.equal(d.querySelectorAll('br').length,2);assert.equal(d.querySelector('code')!.textContent,'\uFFFC');assert.equal(readerHtml(html).includes('\uFFFD'),false);
 });
 
 const cover='https://media.example/cover.jpg',chart='https://media.example/chart.jpg';
 const proxy=`https://proxy.example/image?u=${encodeURIComponent(cover)}`;
-test('a repost with a separate lead image keeps the author’s lead and discards only the injected cover',()=>{
- const root=document.createElement('article'),lead='https://media.example/author-crop.jpg';
- const html=`<p>山杉 2026-12-04 16:30 北京</p><p>以下文章来源于：研究所</p><strong>研究所</strong><p>关注科技前沿</p><p><img src="${cover}"></p><p>开篇引语。</p><p><img src="${lead}"></p><p>作者署名</p><h2>正文</h2><p><img src="${chart}"></p><p>后文有理由再次引用封面。</p><p><img src="${cover}"></p>`;
- root.innerHTML=readerHtml(html,true);
- assert.ok(repostedCover(root,cover));dedupeReaderBody(root,['标题'],'',cover);
- assert.deepEqual([...root.querySelectorAll('img')].map(i=>i.dataset.rssSrc),[lead,chart,cover]);
- assert.match(root.textContent!,/关注科技前沿.*开篇引语。.*作者署名/);
- assert.equal(repostedCover(root,cover),undefined,'the filter is safe to run again');
- root.innerHTML=readerHtml(html.replace(`<p><img src="${lead}"></p>`,''),true);
- assert.equal(repostedCover(root,cover),undefined,'retain the only opening picture');
- root.innerHTML=readerHtml(html.replace('以下文章来源于：研究所','研究所相关文章'),true);
- assert.equal(repostedCover(root,cover),undefined,'regular introductions are left alone');
-});
 function display(html:string,titles:string[],hero=cover){
  const root=document.createElement('article');root.innerHTML=readerHtml(html,true);
  const alt=dedupeReaderBody(root,titles,hero);return {root,alt,images:[...root.querySelectorAll<HTMLImageElement>('img')].map(i=>i.dataset.rssSrc)};

@@ -9,7 +9,7 @@ import type {Inbox} from '../inbox';
 import type {InlBridge} from '../bridge';
 import {el,button,iconButton,hostIconButton,articleBack,checkbox,action,input,rssIcon} from './dom';
 import {renderSettings} from './settings';
-import {dedupeReaderBody,readerHtml,repostedCover} from './reader-format';
+import {dedupeReaderBody,readerHtml} from './reader-format';
 import {HostTypography} from './host-typography';
 import {translatedContent,type TranslationService,type TranslationResult} from '../translation';
 import type {RoomShortcuts} from '../../../../plugin/src/adapters/navigation-reorder';
@@ -379,16 +379,11 @@ export class RssView {
 
     const tags=el('div','rss-inline-tags'),addTag=iconButton('编辑文章标签','tag-add',()=>this.tagMenu(tags,article.id));addTag.classList.add('rss-add-tag');tags.append(el('span','rss-tag-text'),addTag);header.append(tags);host.append(header);revealContent(header);this.updateReaderTags();
     const current=this.live(article.id)??article,cover=current.previewCover||current.cover;
-    const body=el('article','rss-reader-body b3-typography');
-    const choice=this.body.apiChoice,api=this.body.api;
-    const displayed=choice==='original'?this.body.html:(choice?api?.[choice]?.html:api?.rewrite?.html||api?.translation?.html)||this.body.html;
-    if(cover&&/^https?:\/\/mp\.weixin\.qq\.com\//i.test(article.url)&&displayed.includes('以下文章来源于')&&
-      repostedCover(new DOMParser().parseFromString(displayed,'text/html').body,cover))body.dataset.repostCover=cover;
-    if(cover&&!body.dataset.repostCover){
+    if(cover){
       const hero=el('div','rss-reader-hero'),img=el('img','rss-reader-cover');hero.dataset.rssCover=cover;host.prepend(hero);
       this.readerImage(img,cover,()=>{img.alt=hero.dataset.rssAlt||'文章题头图';hero.append(img);},()=>{const connected=hero.isConnected;hero.remove();if(connected)this.renderReadingContent();});
     }
-    host.append(body);this.renderedParts.clear();this.renderReadingContent();
+    host.append(el('article','rss-reader-body b3-typography'));this.renderedParts.clear();this.renderReadingContent();
     if(this.options.translation&&!this.reading)void this.translateReading();if(this.scroll)this.scroll.scrollTop=scroll;
   }
   private decorateBody(body:HTMLElement):void{
@@ -424,7 +419,7 @@ export class RssView {
     const hero=this.content?.querySelector<HTMLElement>('.rss-reader-hero'),cover=hero?.dataset.rssCover??'';
     const titles=[article.title,article.titleZh??'',this.reading?.plan.title??'',this.reading?.cache.parts['title-0']??''];
     const dedupe=()=>{
-      const alt=dedupeReaderBody(body,titles,cover,body.dataset.repostCover);
+      const alt=dedupeReaderBody(body,titles,cover);
       if(hero&&alt){hero.dataset.rssAlt=alt;const coverImage=hero.querySelector('img');if(coverImage)coverImage.alt=alt;}
     };
     const anchor=this.readingAnchor(),key=(this.reading?.plan.fingerprint??'original')+':'+this.bilingual+':'+cover;
