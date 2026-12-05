@@ -9,7 +9,7 @@ import type {Inbox} from '../inbox';
 import type {InlBridge} from '../bridge';
 import {el,button,iconButton,hostIconButton,articleBack,checkbox,action,input,rssIcon} from './dom';
 import {renderSettings} from './settings';
-import {dedupeReaderBody,readerHtml} from './reader-format';
+import {readerHtml} from './reader-format';
 import {HostTypography} from './host-typography';
 import {translatedContent,type TranslationService,type TranslationResult} from '../translation';
 import type {RoomShortcuts} from '../../../../plugin/src/adapters/navigation-reorder';
@@ -379,10 +379,7 @@ export class RssView {
 
     const tags=el('div','rss-inline-tags'),addTag=iconButton('编辑文章标签','tag-add',()=>this.tagMenu(tags,article.id));addTag.classList.add('rss-add-tag');tags.append(el('span','rss-tag-text'),addTag);header.append(tags);host.append(header);revealContent(header);this.updateReaderTags();
     const current=this.live(article.id)??article,cover=current.previewCover||current.cover;
-    if(cover){
-      const hero=el('div','rss-reader-hero'),img=el('img','rss-reader-cover');hero.dataset.rssCover=cover;host.prepend(hero);
-      this.readerImage(img,cover,()=>{img.alt=hero.dataset.rssAlt||'文章题头图';hero.append(img);},()=>{const connected=hero.isConnected;hero.remove();if(connected)this.renderReadingContent();});
-    }
+    if(cover){const hero=el('div','rss-reader-hero'),img=el('img','rss-reader-cover');img.alt='文章题头图';host.prepend(hero);this.readerImage(img,cover,()=>hero.append(img),()=>hero.remove());}
     host.append(el('article','rss-reader-body b3-typography'));this.renderedParts.clear();this.renderReadingContent();
     if(this.options.translation&&!this.reading)void this.translateReading();if(this.scroll)this.scroll.scrollTop=scroll;
   }
@@ -411,29 +408,15 @@ export class RssView {
     const visible=parts.slice(start).filter(e=>e.getBoundingClientRect().top<this.scroll!.getBoundingClientRect().bottom+300);this.options.translation?.focus(this.selected.id,[...new Set([...visible,...parts.slice(start,start+6)])].map(e=>e.dataset.rssPart!));
   }
   private preserveImages(body:HTMLElement,change:()=>void):void{
-    const images=new Map<string,HTMLImageElement[]>();body.querySelectorAll<HTMLImageElement>('img').forEach(img=>{const key=img.dataset.rssSrc||img.src;images.set(key,[...(images.get(key)??[]),img]);});change();body.querySelectorAll<HTMLImageElement>('img').forEach(img=>{const existing=images.get(img.dataset.rssSrc||img.src)?.shift();if(existing&&existing!==img){existing.alt=img.alt;img.replaceWith(existing);}});
+    const images=new Map<string,HTMLImageElement[]>();body.querySelectorAll<HTMLImageElement>('img').forEach(img=>{const key=img.dataset.rssSrc||img.src;images.set(key,[...(images.get(key)??[]),img]);});change();body.querySelectorAll<HTMLImageElement>('img').forEach(img=>{const existing=images.get(img.dataset.rssSrc||img.src)?.shift();if(existing&&existing!==img)img.replaceWith(existing);});
   }
   private renderReadingContent():void{
     const article=this.selected,body=this.content?.querySelector<HTMLElement>('.rss-reader-body');if(!article||!this.body||!body)return;this.updateReaderTitle();
     if(this.options.translation&&!this.reading){body.replaceChildren(el('p','rss-muted rss-translation-status','正在读取中文缓存…'));return;}
-    const hero=this.content?.querySelector<HTMLElement>('.rss-reader-hero'),cover=hero?.dataset.rssCover??'';
-    const titles=[article.title,article.titleZh??'',this.reading?.plan.title??'',this.reading?.cache.parts['title-0']??''];
-    const dedupe=()=>{
-      const alt=dedupeReaderBody(body,titles,cover);
-      if(hero&&alt){hero.dataset.rssAlt=alt;const coverImage=hero.querySelector('img');if(coverImage)coverImage.alt=alt;}
-    };
-    const anchor=this.readingAnchor(),key=(this.reading?.plan.fingerprint??'original')+':'+this.bilingual+':'+cover;
-    if(body.dataset.plan!==key){
-      this.preserveImages(body,()=>{body.innerHTML=readerHtml(this.reading?.plan.needed?translatedContent(this.reading,this.bilingual).html:safeHtml(this.reading?.plan.html??this.body!.html,article.url),true);dedupe();});
-      body.dataset.plan=key;this.renderedParts=new Map(Object.entries(this.reading?.cache.parts??{}));
-    }else if(this.reading){
-      let changed=false;
-      for(const [id,value] of Object.entries(this.reading.cache.parts)){
-        if(this.renderedParts.get(id)===value)continue;
-        for(const part of body.querySelectorAll<HTMLElement>(`[data-rss-part="${id}"]`)){if(part.closest('.rss-original-block'))continue;this.preserveImages(part,()=>{part.innerHTML=readerHtml(value,true);});part.classList.remove('rss-translation-pending');part.style.removeProperty('min-height');}
-        this.renderedParts.set(id,value);changed=true;
-      }
-      if(changed)dedupe();
+    const anchor=this.readingAnchor(),key=(this.reading?.plan.fingerprint??'original')+':'+this.bilingual;
+    if(body.dataset.plan!==key){this.preserveImages(body,()=>{body.innerHTML=readerHtml(this.reading?.plan.needed?translatedContent(this.reading,this.bilingual).html:safeHtml(this.reading?.plan.html??this.body!.html,article.url),true);});body.dataset.plan=key;this.renderedParts=new Map(Object.entries(this.reading?.cache.parts??{}));}
+    else if(this.reading)for(const [id,value] of Object.entries(this.reading.cache.parts)){
+      if(this.renderedParts.get(id)===value)continue;for(const part of body.querySelectorAll<HTMLElement>(`[data-rss-part="${id}"]`)){if(part.closest('.rss-original-block'))continue;this.preserveImages(part,()=>{part.innerHTML=readerHtml(value,true);});part.classList.remove('rss-translation-pending');part.style.removeProperty('min-height');}this.renderedParts.set(id,value);
     }
     this.decorateBody(body);let status=body.querySelector<HTMLElement>(':scope > .rss-reader-status');
     const complete=!this.reading?.plan.needed||this.reading.cache.state==='ready';
