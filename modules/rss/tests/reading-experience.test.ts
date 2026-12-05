@@ -2,6 +2,7 @@ import './environment';import test from 'node:test';import assert from 'node:ass
 import {ApiSources,qmreader} from '../src/api-source';import {Repository} from '../src/storage';import {RssService} from '../src/service';
 import {RemoteClient} from '../src/kernel';import {SourceIcons} from '../src/icons';
 import {currentSettings,initialState,type Article,type Source} from '../src/model';
+import {displaySummary} from '../src/content';
 
 function memory(){const files=new Map<string,unknown>();const io={load:async(k:string)=>structuredClone(files.get(k)),save:async(k:string,v:unknown)=>{files.set(k,structuredClone(v));},remove:async(k:string)=>{files.delete(k);}};return{files,io,repo:new Repository(io)};}
 function setup(respond:(url:URL)=>unknown){const m=memory(),requests:string[]=[];
@@ -10,6 +11,11 @@ function setup(respond:(url:URL)=>unknown){const m=memory(),requests:string[]=[]
 const json=(value:unknown)=>JSON.stringify(value);
 const recent=new Date(Date.now()-86400_000).toISOString();
 const entry=(id:string,extra:Record<string,unknown>={})=>({id,title:'Episode '+id,link:'https://example.org/'+id,published:recent,...extra});
+
+test('media controls are removed only from the displayed excerpt',()=>{
+  assert.equal(displaySummary('一段原文 · 打开原始媒体 ↗打开原始媒体↗ · 后续内容'),'一段原文 · 后续内容');
+  assert.equal(displaySummary('这篇文章讨论怎样打开原始媒体文件。'),'这篇文章讨论怎样打开原始媒体文件。');
+});
 
 test('legacy defaults move to the new ones once; values the user chose are never reset',()=>{
   const old={refreshMinutes:30,cacheMB:100,retentionDays:90,inboxNotebook:''};
@@ -78,6 +84,24 @@ test('a failed request never replaces a readable body with an empty one',async()
   assert.equal(kept.html,'<p>已缓存的正文</p>');assert.ok(kept.api?.rewrite?.html,'offline keeps the cached rewrite');
   offline=false;empty=true;const still=await x.api.body(article,{...kept,api:{...kept.api!,checkedAt:0,rewrite:{...kept.api!.rewrite!,retryAt:0}}} as never);
   assert.equal(still.html,'<p>已缓存的正文</p>','an empty detail answer does not erase the local body');
+  assert.equal(still.api?.rewrite?.html,'缓存改写');assert.equal(still.api?.rewrite?.stale,true);
+});
+
+test('temporary upstream versions keep the cached rewrite and translation, and readable timestamped text can replace a placeholder',async()=>{
+  let ready=false;
+  const x=setup(u=>u.pathname.endsWith('/translation')?{body:json(ready?{status:'ready',translation:{content:[{target:'新版译文'}]}}:{status:'processing'})}:{body:json({
+    entry:{content:ready?'<p>03:30 我们讨论了为何技术投资并不必然带来新增收入。</p>':'<p>文章标题</p><p><a href="https://example.org/p">阅读原文</a></p>'},
+    readingState:{rewrite:{status:ready?'ready':'processing'}},rewrite:{body:ready?'最新中文改写':''},
+  })});
+  await x.repo.load();await x.api.save(qmreader());
+  const a={id:'versions',sourceId:'source',url:'https://example.org/p',title:'文章标题',api:{serviceId:'qmreader',entryId:'p',version:'v2'}} as Article;
+  const cached={html:'<p>已有原文</p>',kind:'feed' as const,api:{version:'v1',serviceName:'QMReader',originalKind:'订阅正文',checkedAt:1,
+    rewrite:{html:'旧中文改写',state:'ready',checkedAt:1,retryAt:Infinity},translation:{html:'旧译文',state:'ready',checkedAt:1,retryAt:Infinity}}};
+  const kept=await x.api.body(a,cached);
+  assert.equal(kept.html,cached.html);assert.equal(kept.api?.rewrite?.html,'旧中文改写');assert.equal(kept.api?.translation?.html,'旧译文');
+  assert.ok(kept.api?.rewrite?.stale&&kept.api?.translation?.stale);
+  ready=true;const fresh=await x.api.body({...a,api:{...a.api!,version:'v3'}},kept);
+  assert.match(fresh.html,/03:30 我们讨论了/);assert.match(fresh.api!.rewrite!.html!,/最新中文/);assert.match(fresh.api!.translation!.html!,/新版译文/);
 });
 
 test('podcasts that depend on a generated rewrite wait until upstream reports it ready; Chinese full-text sources are not filtered',async()=>{
@@ -95,20 +119,6 @@ test('podcasts that depend on a generated rewrite wait until upstream reports it
   const listed=new Set(x.repo.state.articles.map(a=>x.repo.state.sources.find(s=>s.id===a.sourceId)?.api?.sourceKey+':'+a.api?.entryId));
   assert.ok(listed.has('nt:p1'),'a ready entry joins the list on a later refresh');
   assert.ok(listed.has('np:p2')&&listed.has('nt:p3'),'an entry without rewrite metadata but with its own full text stays listed');
-});
-
-test('hot ranking only covers subscribed sources; entries without comparable data sort last instead of scoring zero',async()=>{
-  const x=setup(u=>({body:json({entries:[{id:'x',sourceId:'other'},{id:'b',sourceId:'sub'},{id:'q',sourceId:'gone'},{id:'a',sourceId:'sub'}]}),headers:{}}));
-  await x.repo.load();await x.api.save(qmreader());
-  const sub={id:'s1',url:'https://rss.qiaomu.ai',title:'S',group:'',tags:[],type:'api',api:{serviceId:'qmreader',sourceKey:'sub'}} as Source;
-  const plain={id:'s2',url:'https://blog.test/feed',title:'P',group:'',tags:[]} as Source;
-  const ranked=await x.api.hot([sub,plain]);
-  assert.deepEqual(ranked.map(r=>[r.source.id,r.key]),[['s1','b'],['s1','a']],'only subscribed sources are ranked, in the upstream order');
-  assert.ok(x.requests[0].includes('source=sub'),'one subscribed source is asked for by its own key');
-  const two=[sub,{...sub,id:'s3',api:{serviceId:'qmreader',sourceKey:'second'}}];
-  x.requests.length=0;const merged=await x.api.hot(two);
-  assert.ok(!x.requests.some(r=>/[?&]source=/.test(r)),'several sources use the upstream global ranking instead of stitching local ranks');
-  assert.deepEqual(merged.filter(r=>r.key==='x'||r.key==='a').length,1,'unsubscribed entries never appear');
 });
 
 test('source icons are fetched once, kept in a small local file and never borrowed for shared WeChat domains',async()=>{

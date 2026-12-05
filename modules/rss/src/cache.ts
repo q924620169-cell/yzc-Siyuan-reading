@@ -1,5 +1,5 @@
 import type {Repository} from './storage';
-import {digest,type CacheEntry} from './model';
+import {canonicalUrl,digest,type CacheEntry} from './model';
 import {header,removeFile,type Kernel,type RemoteClient} from './kernel';
 
 export function evictions(entries:Record<string,CacheEntry>,limit:number,now=Date.now()):string[]{
@@ -63,10 +63,7 @@ export class ImageCache {
     const controller=new AbortController();this.requests.set(url,controller);if(priority)this.foreground.add(url);
     const job=this.fetchImage(url,fallback,priority,controller.signal).catch(error=>{
       if(controller.signal.aborted){this.log('cancelled',{url});return undefined;}
-      const attempts=(this.failures.get(url)?.attempts??0)+1;
-      this.failures.set(url,{attempts,until:Date.now()+Math.min(300_000,30_000*2**Math.min(attempts-1,4))});
-      if(this.failures.size>256)this.failures.delete(this.failures.keys().next().value!);
-      this.log('imageError',{url,error:String(error)});return undefined;
+      this.failed(url,error);return undefined;
     }).finally(()=>{this.pending.delete(url);this.foreground.delete(url);if(this.requests.get(url)===controller)this.requests.delete(url);});
     this.pending.set(url,job);return job;
   }
@@ -105,27 +102,69 @@ export class ImageCache {
   cancel(url:string):void{this.requests.get(url)?.abort();}
   /** Leaving the reader stops its remaining image requests and releases blobs no longer on screen. */
   releaseReader():void{for(const url of this.foreground)this.requests.get(url)?.abort();this.foreground.clear();this.trimObjects();}
-  private async fetchImage(url:string,fallback:boolean,priority:boolean,requestSignal:AbortSignal):Promise<string|undefined>{
-    const generation=this.generation,key=await digest(url),existing=this.repo.state.cache[key];
+  /** Ordinary reading lets the browser load cross-origin images without requiring CORS. */
+  async display(img:HTMLImageElement,source:string,signal:AbortSignal,priority=false):Promise<boolean>{
+    const url=canonicalUrl(source);if(!url||this.closed||signal.aborted)return false;
+    const request=AbortSignal.any([signal,this.signal]);
+    const key=await digest(url),object=this.objects.get(url),cached=object?.src??await this.disk(url,key,request);
+    if(object)this.touch(object.key);
+    img.referrerPolicy='no-referrer';img.decoding='async';img.loading='eager';
+    if(cached&&await this.imageElement(img,cached,request))return true;
+    const loaded=await this.network(async()=>{
+      if(request.aborted||this.closed)return false;
+      const start=performance.now(),ok=await this.imageElement(img,url,request);
+      this.log('nativeImage',{url,ok,ms:performance.now()-start});return ok;
+    },{fallback:false,priority});
+    if(loaded||request.aborted||this.closed)return loaded;
+    if((this.failures.get(url)?.until??0)>Date.now())return false;
+    try{
+      const src=await this.fetchImage(url,true,priority,request,true);
+      return !!src&&await this.imageElement(img,src,request);
+    }catch(error){if(!request.aborted)this.failed(url,error);return false;}
+  }
+  private imageElement(img:HTMLImageElement,src:string,signal:AbortSignal):Promise<boolean>{
+    if(signal.aborted)return Promise.resolve(false);
+    return new Promise(resolve=>{
+      const done=(ok:boolean)=>{
+        clearTimeout(timer);img.removeEventListener('load',load);img.removeEventListener('error',abort);signal.removeEventListener('abort',abort);
+        if(!ok)img.removeAttribute('src');resolve(ok);
+      };
+      const load=()=>done(img.naturalWidth>0),abort=()=>done(false),timer=setTimeout(abort,3500);
+      img.addEventListener('load',load);img.addEventListener('error',abort);signal.addEventListener('abort',abort,{once:true});img.src=src;
+    });
+  }
+  private failed(url:string,error:unknown):void{
+    const attempts=(this.failures.get(url)?.attempts??0)+1;
+    this.failures.set(url,{attempts,until:Date.now()+Math.min(300_000,30_000*2**Math.min(attempts-1,4))});
+    if(this.failures.size>256)this.failures.delete(this.failures.keys().next().value!);
+    this.log('imageError',{url,error:String(error)});
+  }
+  private async disk(url:string,key:string,signal:AbortSignal):Promise<string|undefined>{
+    const existing=this.repo.state.cache[key];
     if(existing){
       try{
         const start=performance.now();
-        const response=await fetch('/api/file/getFile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:cachePath(existing.path)}),signal:this.signal});
+        const response=await fetch('/api/file/getFile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:cachePath(existing.path)}),signal});
         if(response.ok&&response.headers.get('content-type')?.startsWith('image/')){
-          const blob=await response.blob();if(blob.size){
+          const blob=await response.blob();if(signal.aborted)return;if(blob.size){
             // The bytes were validated when cached; the <img> decodes once, natively.
             this.log('diskHit',{url,ms:performance.now()-start});this.touch(key);return this.ready(url,key,blob);
           }
         }
-      }catch(error){if(this.signal.aborted)throw error;}
+      }catch(error){if(signal.aborted)return;}
       this.log('diskMissing',{url});
       void this.serial(()=>this.repo.update(s=>{delete s.cache[key];})).catch(()=>{});
     }
-    const limit=this.repo.state.settings.cacheMB*1024*1024;if(!limit)return url;
+  }
+  private async fetchImage(url:string,fallback:boolean,priority:boolean,requestSignal:AbortSignal,proxyOnly=false):Promise<string|undefined>{
+    if(!canonicalUrl(url))throw Error('图片地址无效');
+    const generation=this.generation,key=await digest(url);
+    if(!proxyOnly){const cached=await this.disk(url,key,requestSignal);if(cached)return cached;}
+    const budget=this.repo.state.settings.cacheMB*1024*1024,limit=budget||MAX_IMAGE;
     const {blob,mime}=await this.network(async()=>{
       requestSignal.throwIfAborted();if(this.closed)throw Error('RSS 已关闭');
       const start=performance.now();
-      const direct=await this.direct(url,limit,requestSignal);
+      const direct=proxyOnly?undefined:await this.direct(url,limit,requestSignal);
       if(direct){this.log('networkEnd',{url,ms:performance.now()-start,via:'browser'});return direct;}
       this.log('networkStart',{url});
       const r=await this.remote.get(url,{},true,requestSignal);this.log('networkEnd',{url,ms:performance.now()-start,via:'kernel',status:r.status,finalUrl:r.url});
@@ -139,9 +178,10 @@ export class ImageCache {
     const bitmap=await createImageBitmap(blob);
     const accepted=bitmap.width>=120&&bitmap.height>=70&&bitmap.width/bitmap.height<=4&&bitmap.height/bitmap.width<=4;
     bitmap.close();this.log('decodeEnd',{url,ms:performance.now()-start});if(!accepted)throw Error('图片尺寸不合适');
+    requestSignal.throwIfAborted();
     const src=this.ready(url,key,blob);
     // Display does not wait for file IO, index serialization or eviction. Buffers remain bounded.
-    if(generation===this.generation&&this.queuedBytes+blob.size<=32*1024*1024&&this.queuedWrites<16){
+    if(budget&&generation===this.generation&&this.queuedBytes+blob.size<=32*1024*1024&&this.queuedWrites<16){
       this.queuedBytes+=blob.size;this.queuedWrites++;
       void this.serial(async()=>{
         if(this.closed||generation!==this.generation)return;

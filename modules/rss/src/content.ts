@@ -26,6 +26,11 @@ export function safeHtml(html: string, base: string): string {
   }
   return doc.body.innerHTML;
 }
+/** Strip upstream media controls from list excerpts without changing the article. */
+export function displaySummary(value:string):string {
+  return value.replace(/打开原始媒体(?:\s*[↗↪↑⇗])+|(?<!\S)打开原始媒体(?!\S)/g,' ')
+    .replace(/(?:\s*[·|｜]\s*){2,}/g," · ").replace(/\s+/g," ").replace(/^[\s·|｜]+|[\s·|｜]+$/g,"");
+}
 export function plain(html: string): string {
   const doc=new DOMParser().parseFromString(html,'text/html');
   doc.querySelectorAll('script,style').forEach(x=>x.remove());

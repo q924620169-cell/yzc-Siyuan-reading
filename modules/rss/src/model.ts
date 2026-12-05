@@ -29,6 +29,7 @@ export interface Article {
   previewCover?:string; coverFetch?:ContentFetch;
   api?:{serviceId:string;entryId:string;version?:string;rewriteReady?:boolean;translationReady?:boolean};titleZh?:string;summaryZh?:string;
   remoteOnly?:boolean;
+  personalTags?:string[];
 }
 /** stale keeps a still-readable upstream asset whose original has changed since it was generated. */
 export interface ApiVersion {html?:string;title?:string;state:string;checkedAt:number;retryAt:number;stale?:boolean}
@@ -41,7 +42,7 @@ export interface RssState {
   imports: Record<string, ImportRecord>; cache: Record<string, CacheEntry>;
   history:ReadingHistory[];
   sharedArticles?:Article[];
-  settings: { refreshMinutes: number; cacheMB: number; retentionDays: number; inboxNotebook: string; defaults?:number };
+  settings: { refreshMinutes: number; cacheMB: number; retentionDays: number; inboxNotebook: string; defaults?:number; treeIcons?:boolean };
 }
 export interface Filter { mode: 'all' | 'later' | 'history' | 'group' | 'source' | 'custom'; value?: string; sourceIds: string[]; tags: string[] }
 export const allFilter = (): Filter => ({mode:'all',sourceIds:[],tags:[]});

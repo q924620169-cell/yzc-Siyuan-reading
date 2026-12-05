@@ -29,7 +29,6 @@ export class RssService {
   private sourceRefreshes=new Map<string,Promise<'ok'|'failed'|'skipped'>>();
   private activeRefreshes=0;private refreshWaiters:(()=>void)[]=[];
   private reads=new Map<string,Promise<OpenedBody>>();
-  private hotCache=new Map<string,{at:number;order:Promise<Map<string,number>>}>();
   private previews=new Map<string,Promise<string|undefined>>();
   private previewQueue:Promise<void>[]=[];
   private previewCursor=0;
@@ -129,7 +128,7 @@ export class RssService {
         s.articles=mergeArticles(s.articles.filter(a=>!dropped.has(a.id)),incoming.filter(a=>liveIds.has(a.sourceId)));
         s.groups=[...new Set([...s.groups,...s.sources.flatMap(sourceGroups)])];
         s.tags=[...new Set([...s.tags,...s.sources.flatMap(x=>x.tags),...incoming.flatMap(x=>x.tags)])];
-      });
+      },{ingesting:true});
       for(const id of dropped)await this.repo.removeBody(id);
       this.articlesChanged?.([...new Set(incoming.map(a=>a.id))].map(id=>this.repo.state.articles.find(a=>a.id===id)!).filter(Boolean));
       return usable.length;
@@ -197,17 +196,8 @@ export class RssService {
   /** Opening starts from the local cache; network work settles in the background and never blocks the first paint. */
   open(input:Article):Promise<OpenedBody>{
     const pending=this.reads.get(input.id);if(pending)return pending;
-    const job=this.openArticle(input).finally(()=>this.reads.delete(input.id));this.reads.set(input.id,job);return job;
-  }
-  /** Upstream hot ranks, keyed by article id. Articles without a rank are left to the caller, never scored. */
-  hotOrder(sources:Source[]):Promise<Map<string,number>>{
-    const api=sources.filter(s=>s.api&&!s.paused),key=JSON.stringify(api.map(s=>s.id).sort());
-    if(!api.length)return Promise.resolve(new Map());
-    const hit=this.hotCache.get(key);if(hit&&Date.now()-hit.at<5*60000)return hit.order;
-    const entry={at:Date.now(),order:(async()=>{const out=new Map<string,number>();for(const row of await this.apiSources.hot(api)){const source=this.repo.state.sources.find(s=>s.id===row.source.id);if(source?.api)out.set(await digest('api:'+source.id+':'+row.key),row.rank);}return out;})()};
-    entry.order.catch(()=>{if(this.hotCache.get(key)===entry)this.hotCache.delete(key);});
-    this.hotCache.set(key,entry);if(this.hotCache.size>12)this.hotCache.delete(this.hotCache.keys().next().value!);
-    return entry.order;
+    const release=()=>{if(this.reads.get(input.id)===job)this.reads.delete(input.id);};
+    const job=this.openArticle(input);this.reads.set(input.id,job);void job.then(result=>result.done.then(release,release),release);return job;
   }
   private async openArticle(input:Article):Promise<OpenedBody>{
     await this.repo.load();const article=this.repo.state.articles.find(a=>a.id===input.id)??input;

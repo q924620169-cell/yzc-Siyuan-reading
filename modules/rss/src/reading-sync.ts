@@ -1,5 +1,6 @@
 import {DeviceRecords, laterThan, localMarker, syncLock, workspaceJSON, writeVerifiedJSON} from '../../../shared/light-sync.js';
 import {canonicalUrl, type Article, type ReadingHistory, type RssState} from './model';
+import {PreferenceSync} from './preferences-sync';
 
 type Identity = Pick<ReadingHistory, 'articleId'|'sourceId'|'title'|'url'>;
 type Later = Identity & {at:number; saved:boolean};
@@ -20,10 +21,12 @@ function valid(entry:Identity, at:number):boolean {
 
 export class ReadingSync {
   private readonly deviceRecords:DeviceRecords;
+  readonly preferences:PreferenceSync;
   private later = new Map<string,Stamped<Later>>();
   private history:ReadingHistory[] = [];
   constructor(device:string, private readonly signal:AbortSignal) {
     this.deviceRecords = new DeviceRecords('rss', device, signal);
+    this.preferences = new PreferenceSync(this.deviceRecords,device,signal);
   }
 
   async migrate(state:RssState):Promise<void> {
@@ -49,7 +52,9 @@ export class ReadingSync {
   async reload():Promise<void> {
     const later = new Map<string,Stamped<Later>>();
     const history = new Map<string,Stamped<ReadingHistory>>();
-    for (const {device, records} of await this.deviceRecords.all() as {device:string; records:Records}[]) {
+    const peers=await this.deviceRecords.all();
+    this.preferences.receive(peers);
+    for (const {device, records} of peers as {device:string; records:Records}[]) {
       for (const item of Object.values(records.later ?? {})) {
         if (!item || typeof item.saved !== 'boolean' || !valid(item, item.at)) continue;
         const entry = {...item, device};

@@ -1,5 +1,7 @@
 import {initialState,readState,normalizeHistory,sourceGroups,setSourceGroups,type RssState,type ArticleBody} from './model';
 import type {ReadingSync} from './reading-sync';
+import type {ApiServiceConfig} from './api-source';
+import type {PreferenceEdit} from './preferences-sync';
 
 export interface DataIO {
   load(name:string):Promise<unknown>;
@@ -19,6 +21,8 @@ export class Repository {
   private queue:Promise<unknown>=Promise.resolve();
   private listeners=new Set<()=>void>();
   private closed=false;
+  private migrated=false;
+  private services:ApiServiceConfig[]=[];
   constructor(readonly io:DataIO, private readonly shared?:ReadingSync){}
   get state():RssState{return this.value;}
   article(id:string){return this.value.articles.find(a=>a.id===id)??this.value.sharedArticles?.find(a=>a.id===id);}
@@ -26,9 +30,15 @@ export class Repository {
     await this.queue;
     await withWorkspaceLock('state',async()=>{
       const state=await this.readCompatible();
-      await this.shared?.migrate(state);
-      await this.shared?.reload();
-      this.value=this.shared?.project(state)??state;
+      if(this.shared){
+        this.services=await this.readServices();
+        if(!this.migrated){
+          try{const value=globalThis.localStorage?.getItem('rss-tree-icons');if(value&&state.settings.treeIcons===undefined)state.settings.treeIcons=value!=='off';}catch{}
+          await this.shared.migrate(state);await this.shared.preferences.migrate(state,this.services);this.migrated=true;
+        }
+        await this.shared.reload();
+      }
+      this.value=this.project(state);
     });
   }
   async reload():Promise<void>{await this.load();if(!this.closed)this.listeners.forEach(cb=>cb());}
@@ -46,15 +56,32 @@ export class Repository {
     return next;
   }
   subscribe(cb:()=>void):()=>void{this.listeners.add(cb);return()=>this.listeners.delete(cb);}
-  update(edit:(s:RssState)=>void):Promise<void>{
+  private project(state:RssState):RssState{
+    return this.shared?.preferences.project(this.shared.project(state),this.services)??state;
+  }
+  private async readServices():Promise<ApiServiceConfig[]>{
+    const list=await this.io.load('api-services.json') as (ApiServiceConfig&{hot?:unknown})[]|undefined;
+    return (list??[]).map(({hot:_retired,...service})=>service);
+  }
+  async apiServices():Promise<ApiServiceConfig[]>{return this.shared?.preferences.services(this.services)??await this.readServices();}
+  async changeApiServices(edit:(current:ApiServiceConfig[])=>ApiServiceConfig[]):Promise<void>{
+    await withWorkspaceLock('state',async()=>{
+      const raw=await this.readServices();await this.shared?.reload();
+      const previous=this.shared?.preferences.services(raw)??raw,next=edit(previous);
+      await this.shared?.preferences.changeServices(previous,next);
+      await this.io.save('api-services.json',next);this.services=next;
+    });
+  }
+  update(edit:(s:RssState)=>void,options:PreferenceEdit={}):Promise<void>{
     const job=this.queue.then(()=>withWorkspaceLock('state',async()=>{
       if(this.closed)throw new Error('RSS 已关闭。');
-      const latest=await this.readCompatible();
+      const raw=await this.readCompatible(),latest=this.shared?.preferences.project(raw,this.services)??raw;
       const next=structuredClone(latest);edit(next);
       next.sources.forEach(s=>setSourceGroups(s,sourceGroups(s)));
       next.history=normalizeHistory(next.history,next.articles);
+      await this.shared?.preferences.change(latest,next,this.services,options);
       await this.io.save('state.json',next);
-      this.value=this.shared?.project(next)??next;this.listeners.forEach(cb=>cb());
+      this.value=this.project(next);this.listeners.forEach(cb=>cb());
     }));
     this.queue=job.catch(()=>{});return job;
   }

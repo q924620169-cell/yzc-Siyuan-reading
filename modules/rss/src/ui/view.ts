@@ -1,6 +1,6 @@
 import {allFilter,filterArticles,sourceGroups,inGroup,sourceIdsFor,groupSelection,chineseDate,displayIdentity,type Article,type ArticleBody,type Filter,type Source} from '../model';
 import {dismissContent,foldTreeBranch,revealContent,spinRefresh} from '../../../../shared/motion.js';
-import {safeHtml} from '../content';
+import {displaySummary,safeHtml} from '../content';
 import type {Repository} from '../storage';
 import type {RssService} from '../service';
 import type {ImageCache} from '../cache';
@@ -16,12 +16,7 @@ import type {RoomShortcuts} from '../../../../plugin/src/adapters/navigation-reo
 interface Options {repo:Repository;service:RssService;cache:ImageCache;icons?:SourceIcons;inbox:Inbox;translation?:TranslationService;shortcuts?:RoomShortcuts;bridge:()=>InlBridge|undefined;message:(text:string,error?:boolean)=>void;reschedule:()=>void}
 interface Position {top:number;anchor?:string;offset?:number}
 interface ReadingState {list:Position;page:number;article?:string;reader:number}
-type Card=HTMLElement & {loadPreview?:()=>void;imageToken?:number;wanted?:string;started?:boolean};
-/** One upstream hot list per filter scope, kept briefly. Articles absent from it are never given a score. */
-interface HotOrder {key:string;at:number;order:Promise<Map<string,number>>;rank?:Map<string,number>;partial?:boolean}
-const NO_RANK=Number.MAX_SAFE_INTEGER;
-const SORTS=[['latest','最新'],['hot','热门']] as const;
-type Sort=typeof SORTS[number][0];
+type Card=HTMLElement & {loadPreview?:()=>void;imageJob?:AbortController;wanted?:string;started?:boolean};
 const browseModes=[['all','全部文章','all-articles'],['later','稍后看','later-nav'],['history','阅读历史','history']] as const;
 export class RssView {
   private typography=new HostTypography();
@@ -39,13 +34,14 @@ export class RssView {
   private sidebarSignature='';private articlePositions=new Map<string,number>();
   private cardNodes=new Map<string,Card>();private closeSettings?:()=>void;private settingsRequested=false;
   private observedIds=new Set<string>();
-  private sort:Sort=this.storedSort();private hot?:HotOrder;
+  private readerImages=new Map<HTMLImageElement,AbortController>();
   private pendingIds=new Set<string>();
   private closeTags?:()=>void;
   private reading?:TranslationResult;private bilingual=false;private translating=false;private translationError='';private translationToken=0;
   private reloads=new Map<string,Promise<void>>();private activityTimer?:ReturnType<typeof setTimeout>;private activityKey='';private activityStarted=0;private listActive=false;
   private unsubscribeRefresh=()=>{};private unsubscribeTranslation=()=>{};private renderedParts=new Map<string,string>();private focusFrame=0;
   constructor(private options:Options){
+    try{localStorage.removeItem("rss-sort");}catch{}
     this.filter.mode=this.firstBrowseMode();
     this.sidebar.append(this.navBody);this.navBody.append(this.browse);
     for(const [mode,label,asset] of browseModes){
@@ -80,7 +76,7 @@ export class RssView {
     if(this.screen==='reader'&&this.selected&&this.body)this.renderReader();else this.renderList();
     if(this.settingsRequested)this.settings();
   }
-  detach():void{if(this.screen==='reader')this.leaveReader();this.translationToken++;this.options.translation?.releaseReader(this.selected?.id);cancelAnimationFrame(this.focusFrame);this.closeTags?.();this.closeSettings?.();this.remember();this.cancelRestore?.();this.imageObserver?.disconnect();this.imageObserver=undefined;this.content=undefined;this.scroll=undefined;++this.generation;}
+  detach():void{this.stopListImages();if(this.screen==='reader')this.leaveReader();this.translationToken++;this.options.translation?.releaseReader(this.selected?.id);cancelAnimationFrame(this.focusFrame);this.closeTags?.();this.closeSettings?.();this.remember();this.cancelRestore?.();this.imageObserver?.disconnect();this.imageObserver=undefined;this.content=undefined;this.scroll=undefined;++this.generation;}
   syncHost():void{
     if(!this.scroll)return;const config=window.siyuan?.config?.editor;
     if(config?.fullWidth)this.scroll.dataset.fullwidth='true';else delete this.scroll.dataset.fullwidth;
@@ -92,8 +88,8 @@ export class RssView {
   private syncTypography():void{this.typography.sync(this.content?.querySelector<HTMLElement>('.rss-reader-body')??undefined,this.content?.querySelector<HTMLElement>('.rss-reader-title h1'));}
   private report=(error:unknown):void=>{if(!this.closed)this.options.message(error instanceof Error?error.message:String(error),true);};
   /** Sidebar source icons stay optional so RSS can match the document panel's icon policy. */
-  private treeIcons():boolean{try{return window.localStorage.getItem('rss-tree-icons')!=='off';}catch{return true;}}
-  private setTreeIcons(value:boolean):void{try{window.localStorage.setItem('rss-tree-icons',value?'on':'off');}catch{}this.sidebarSignature='';this.renderSidebar();}
+  private treeIcons():boolean{return this.options.repo.state.settings.treeIcons??true;}
+  private setTreeIcons(value:boolean):void{void this.options.repo.update(s=>{s.settings.treeIcons=value;}).catch(this.report);}
   private filterKey(filter=this.filter):string{return JSON.stringify([filter.mode,filter.value??'',[...filter.sourceIds].sort(),[...filter.tags].sort()]);}
   private position():Position{
     const top=this.scroll?.scrollTop??0,base=this.scroll?.getBoundingClientRect().top??0;
@@ -131,7 +127,7 @@ export class RssView {
     this.collapsed=this.beforeCollapsed??this.collapsed;this.beforeCollapsed=undefined;
     this.navigate({...allFilter(),mode:this.firstBrowseMode()});
   }
-  private navigationSignature():string{const s=this.options.repo.state;return JSON.stringify([s.sources.map(x=>[x.id,x.title,sourceGroups(x),x.tags,x.error,x.paused,x.siteUrl]),s.groups,s.tags]);}
+  private navigationSignature():string{const s=this.options.repo.state;return JSON.stringify([s.sources.map(x=>[x.id,x.title,sourceGroups(x),x.tags,x.error,x.paused,x.siteUrl]),s.groups,s.tags,s.settings.treeIcons]);}
   private renderSidebar():void{
     this.sidebarSignature=this.navigationSignature();
     const s=this.options.repo.state,activeSources=s.sources.filter(source=>!source.paused),nav=this.sidebar,top=nav.scrollTop,body=this.navBody;
@@ -207,26 +203,6 @@ export class RssView {
     }).catch(()=>{});
     return slot;
   }
-  private storedSort():Sort{try{return localStorage.getItem('rss-sort')==='hot'?'hot':'latest';}catch{return 'latest';}}
-  /** Hot ordering needs at least one subscribed source that publishes comparable upstream ranks. */
-  private hotSources():Source[]{const ids=sourceIdsFor(this.filter,this.options.repo.state.sources);return['later','history'].includes(this.filter.mode)?[]:this.options.repo.state.sources.filter(s=>ids.includes(s.id)&&!!s.api);}
-  private hotOrder():HotOrder|undefined{
-    const sources=this.hotSources();if(!sources.length)return;
-    const key=this.filterKey();
-    if(!this.hot||this.hot.key!==key||Date.now()-this.hot.at>5*60000){
-      const entry:HotOrder={key,at:Date.now(),order:this.options.service.hotOrder(sources)};this.hot=entry;
-      void entry.order.then(rank=>{entry.rank=rank;if(this.hot===entry&&this.sort==='hot'&&this.screen==='list'&&!this.closed)this.renderList(true);},
-        ()=>{if(this.hot===entry){this.hot=undefined;if(this.sort==='hot'&&!this.closed)this.report(Error('热门排序暂不可用，已保留最新排序。'));}});
-    }
-    return this.hot;
-  }
-  /** Ranked articles follow upstream's order; the rest keep the latest order after them instead of a made-up score. */
-  private applyHot(list:Article[],entry:HotOrder|undefined):Article[]{
-    const rank=entry?.rank;if(!rank?.size)return list;
-    const sorted=[...list].sort((a,b)=>(rank.get(a.id)??NO_RANK)-(rank.get(b.id)??NO_RANK));
-    if(entry?.rank?.size)entry.partial=sorted.some(a=>rank.has(a.id))&&sorted.some(a=>!rank.has(a.id));
-    return sorted;
-  }
   private heading():string{if(this.filter.mode==='history')return '阅读历史';if(this.filter.mode==='all')return '全部文章';if(this.filter.mode==='later')return '稍后看';if(this.filter.mode==='group')return this.filter.value??'来源分组';if(this.filter.mode==='source')return this.options.repo.state.sources.find(s=>s.id===this.filter.value)?.title??'来源';return '文章';}
   private observer():IntersectionObserver{
     if(!this.imageObserver)this.imageObserver=new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){this.imageObserver?.unobserve(entry.target);(entry.target as Card).loadPreview?.();}},{root:this.scroll,rootMargin:'250px'});
@@ -240,8 +216,8 @@ export class RssView {
     if(!cards){this.imageObserver?.disconnect();this.imageObserver=undefined;host.replaceChildren();const header=el('header','rss-feed-head');const title=el('h1','rss-page-title');title.tabIndex=0;title.title='刷新当前列表';title.addEventListener('click',()=>void this.refresh(false,true).catch(this.report));title.addEventListener('keydown',event=>{if((event.key==='Enter'||event.key===' ')&&!event.repeat){event.preventDefault();void this.refresh(false,true).catch(this.report);}});header.append(title,el('p','rss-muted'));const line=el('div','rss-feed-subtitle');line.append(header.lastChild!,this.dots('rss-refresh-dots','正在获取订阅'));header.append(line,this.listActions());cards=el('div','rss-feed');host.append(header,cards);}
     host.querySelector('.rss-page-title')!.textContent=this.heading();
     const selected=sourceIdsFor(this.filter,this.options.repo.state.sources),subtitle=this.filter.mode==='custom'?this.options.repo.state.sources.filter(s=>selected.includes(s.id)).map(s=>s.title).join(' + ')||'未选择来源':'所有订阅';
-    const scoped=filterArticles(this.options.repo.state,this.filter),hot=this.hotNow(),articles=(hot?this.applyHot(scoped,this.hotOrder()!):scoped).filter(a=>!this.pendingIds.has(a.id));
-    host.querySelector('.rss-feed-head .rss-muted')!.textContent=this.filter.mode==='history'?'最近阅读的文章 · 最多保留20篇':`${subtitle}${this.filter.tags.length?' · '+this.filter.tags.join(' / '):''} · ${hot?(this.hot?.partial?'按热门排序（仅支持热度的来源参与，其余排在后面）':'按热门排序'):'按发布时间排序'}`;
+    const scoped=filterArticles(this.options.repo.state,this.filter),articles=scoped.filter(a=>!this.pendingIds.has(a.id));
+    host.querySelector('.rss-feed-head .rss-muted')!.textContent=this.filter.mode==='history'?'最近阅读的文章 · 最多保留20篇':`${subtitle}${this.filter.tags.length?' · '+this.filter.tags.join(' / '):''} · 按发布时间排序`;
     const count=scoped.length-articles.length;
     let arrivals=host.querySelector<HTMLButtonElement>('.rss-arrivals');
     if(count){
@@ -257,32 +233,20 @@ export class RssView {
       empty.replaceChildren(el('h2','',recent?'暂无阅读历史':generating?'中文正文生成中':this.options.repo.state.sources.length?'这里还没有文章':'从喜欢的来源开始'),el('p','rss-muted',recent?'打开文章后会自动记录最近阅读的20篇文章。':generating?`订阅正常：该来源有 ${waiting!.api!.waiting} 个条目尚未生成可阅读的中文正文，就绪后会自动出现在这里，无需重新添加。`:this.options.repo.state.sources.length?'尝试调整来源、标签，或刷新订阅。':'添加 RSS / Atom 地址，或导入已有 OPML 订阅。'));if(!recent&&!this.options.repo.state.sources.length)empty.append(button('添加订阅',()=>this.settings()));}
     const visible=articles.slice(this.page*50,this.page*50+50),ids=new Set(visible.map(a=>a.id));this.options.translation?.ensureHeaders(visible);if(this.filter.mode==='later')this.options.translation?.resumeLater();
     const removal=[...cards.children].filter(child=>!ids.has((child as HTMLElement).dataset.articleId!));
-    for(const child of removal){const url=(child as Card).wanted;if(url)this.options.cache.cancel?.(url);this.imageObserver?.unobserve(child);child.remove();}
+    for(const child of removal){this.stopCardImage(child as Card);this.imageObserver?.unobserve(child);child.remove();}
     visible.forEach((article,index)=>{let node=this.cardNodes.get(article.id);if(!node){node=this.card(article);this.cardNodes.set(article.id,node);}this.patchCard(node,article);if(cards!.children[index]!==node)cards!.insertBefore(node,cards!.children[index]??null);if(!node.started)this.observer().observe(node);});
     for(const [id,node] of this.cardNodes)if(this.cardNodes.size>150&&!node.isConnected)this.cardNodes.delete(id);
     host.querySelector('.rss-pager')?.remove();if(articles.length>50){const pager=el('div','rss-pager'),prev=button('上一页',()=>{this.page--;this.listScroll=0;this.listPosition={top:0};this.renderList();}),next=button('下一页',()=>{this.page++;this.listScroll=0;this.listPosition={top:0};this.renderList();});prev.disabled=this.page===0;next.disabled=(this.page+1)*50>=articles.length;pager.append(prev,el('span','rss-muted',`${this.page+1} / ${Math.ceil(articles.length/50)}`),next);host.append(pager);}
-    this.updateActivity();const actions=host.querySelector<HTMLElement>('.rss-page-actions'),eligible=!!this.hotSources().length;
-    if(actions&&actions.dataset.eligible!==String(eligible)){actions.dataset.eligible=String(eligible);const sortSwitch=actions.querySelector<HTMLElement>('.rss-sort-switch');if(sortSwitch)sortSwitch.hidden=!eligible;}
+    this.updateActivity();
     this.restore(position);
   }
-  private hotNow():boolean{return this.sort==='hot'&&!!this.hotSources().length;}
   private listActions():HTMLElement {
     const actions=el('div','rss-page-actions yzc-space-actions');actions.dataset.spaceActions='rss';
-    const eligible=!!this.hotSources().length;actions.dataset.eligible=String(eligible);
-    // Latest stays the default; hot only reorders what the subscribed sources already returned.
-    const sortSwitch=el('div','rss-sort-switch');sortSwitch.setAttribute('role','group');sortSwitch.setAttribute('aria-label','排序方式');sortSwitch.hidden=!eligible;
-    for(const [value,label] of SORTS){const b=button(label,()=>this.setSort(value),'rss-sort-button');b.dataset.sort=value;b.setAttribute('aria-pressed',String(this.sort===value));sortSwitch.append(b);}
-    actions.append(sortSwitch);
     const refresh=hostIconButton('刷新订阅','iconRefresh',()=>{
       spinRefresh(refresh);
       void action(refresh,()=>this.refresh(false),this.report);
     });
     actions.append(refresh,hostIconButton('RSS 设置','iconSettings',()=>this.settings()));return actions;
-  }
-  private setSort(value:Sort):void{
-    if(this.sort===value)return;this.sort=value;try{localStorage.setItem('rss-sort',value);}catch{}
-    this.page=0;this.listScroll=0;this.listPosition={top:0};this.content?.querySelector('.rss-page-actions')?.replaceWith(this.listActions());
-    this.renderList();if(value==='hot')void this.hotOrder()?.order.catch(()=>{});
   }
   private dots(className:string,label:string):HTMLElement{const node=el('span','rss-dots '+className);node.setAttribute('role','status');node.setAttribute('aria-label',label);node.dataset.active='false';node.setAttribute('aria-hidden','true');for(let i=0;i<3;i++){const dot=el('i');dot.setAttribute('aria-hidden','true');node.append(dot);}return node;}
   private updateActivity():void{
@@ -303,43 +267,48 @@ export class RssView {
     node.addEventListener('click',e=>{if(!(e.target as Element).closest('button,a,input,label'))void this.read(this.live(article.id));});
     // Two independent areas: everything to read and to click on the left, only the cover on the right.
     const open=button('',()=>void this.read(this.live(article.id)),'rss-card-open'),copy=el('div','rss-card-copy');copy.append(el('h2','rss-card-title'));open.append(copy);
-    const main=el('div','rss-card-main'),footer=el('footer','rss-card-footer');footer.append(el('span','rss-meta'));main.append(open,footer);
+    const main=el('div','rss-card-main'),footer=el('footer','rss-card-footer');const meta=el('span','rss-meta');meta.append(el('time','rss-meta-time'),el('span','rss-meta-identity'));footer.append(meta);main.append(open,footer);
     const body=el('div','rss-card-body');body.append(main,el('div','rss-card-media'));node.append(body);return node;
   }
   private patchCard(node:Card,article:Article):void{
     const open=node.querySelector<HTMLButtonElement>('.rss-card-open')!,copy=node.querySelector('.rss-card-copy')!;
-    const translated=this.options.translation?.header(article.id),name=article.titleZh||translated?.title||article.title,excerpt=article.summaryZh||translated?.summary||article.summary;
+    const translated=this.options.translation?.header(article.id),name=article.titleZh||translated?.title||article.title,excerpt=displaySummary(article.summaryZh||translated?.summary||article.summary);
     open.setAttribute('aria-label',`${article.remoteOnly?'打开原文':'阅读'}：${name}`);const title=node.querySelector('.rss-card-title')!;if(title.textContent!==name)title.textContent=name;
     let summary=copy.querySelector('.rss-summary');if(excerpt){if(!summary){summary=el('p','rss-summary');copy.append(summary);}if(summary.textContent!==excerpt)summary.textContent=excerpt;}else summary?.remove();
-    node.querySelector('.rss-meta')!.textContent=this.meta(article);
+    const time=node.querySelector('.rss-meta-time')!,identity=node.querySelector<HTMLElement>('.rss-meta-identity')!,source=this.options.repo.state.sources.find(s=>s.id===article.sourceId)?.title??'来源';
+    time.textContent=chineseDate(article.published);identity.textContent=displayIdentity(source,article.author).join(' · ');
+    identity.title=[...new Set([source,article.author].filter(Boolean))].join(' · ');
     const actions=node.querySelector<HTMLElement>('.rss-article-actions');
     if(actions)this.patchActions(actions,article);
     else node.querySelector('.rss-card-footer')!.append(this.actions(article));
     const wanted=article.previewCover||article.cover||'';
-    if(node.wanted!==wanted||!node.loadPreview){node.wanted=wanted;node.started=false;const token=node.imageToken=(node.imageToken??0)+1;
+    if(node.wanted!==wanted||!node.loadPreview){this.stopCardImage(node);node.wanted=wanted;node.started=false;node.querySelector('.rss-cover')?.remove();
       // The cover column is reserved as soon as a cover is known, so arriving images never push the text around.
       node.querySelector('.rss-card-body')!.classList.toggle('has-cover',!!wanted);node.querySelector<HTMLElement>('.rss-card-media')!.hidden=!wanted;
-      node.loadPreview=()=>{if(node.started||article.remoteOnly)return;node.started=true;void this.loadCover(node,article,token);};
+      node.loadPreview=()=>{if(node.started||article.remoteOnly)return;node.started=true;void this.loadCover(node,article).catch(()=>{});};
     }
   }
-  private async loadCover(node:Card,article:Article,token:number):Promise<void>{
-    const current=()=>node.isConnected&&token===node.imageToken&&!this.closed;
-    let completed=false,fallbackStarted=false,timer:ReturnType<typeof setTimeout>|undefined;
-    const show=async(src:string|undefined,url:string)=>{
-      if(!src||!current()||completed)return;
-      const media=node.querySelector<HTMLElement>('.rss-card-media');if(!media)return;
-      node.querySelector('.rss-card-body')!.classList.add('has-cover');media.hidden=false;
-      const img=el('img','rss-cover');img.alt='';img.decoding='async';img.referrerPolicy='no-referrer';img.src=src;
-      try{await img.decode();}catch{return;}
-      if(!current()||completed)return;completed=true;clearTimeout(timer);
-      node.querySelector('.rss-cover')?.remove();media.append(img);
-      if(article.cover&&url!==article.cover)this.options.cache.cancel?.(article.cover);
-      this.options.cache.trace?.({event:'visible',url,t:performance.now(),at:Date.now(),article:article.id});
+  private stopCardImage(node:Card):void{if(node.imageJob){node.imageJob.abort();node.imageJob=undefined;node.started=false;}}
+  private stopListImages():void{for(const node of this.cardNodes.values())this.stopCardImage(node);}
+  private async loadCover(node:Card,article:Article):Promise<void>{
+    const controller=node.imageJob=new AbortController(),signal=controller.signal;
+    const current=()=>!signal.aborted&&node.isConnected&&!this.closed;
+    const media=node.querySelector<HTMLElement>('.rss-card-media')!,body=node.querySelector('.rss-card-body')!;
+    const show=async(url:string)=>{
+      if(!current()||!url||getComputedStyle(media).display==='none'&&!media.hidden)return false;
+      const img=el('img','rss-cover');img.alt='';
+      if(!await this.options.cache.display(img,url,signal)||!current())return false;
+      body.classList.add('has-cover');media.hidden=false;media.replaceChildren(img);
+      this.options.cache.trace?.({event:'visible',url,t:performance.now(),at:Date.now(),article:article.id});return true;
     };
-    const alternate=async()=>{if(fallbackStarted||completed||!current())return;fallbackStarted=true;const url=await this.options.service.preview(this.live(article.id),!!article.previewCover);if(url&&url!==article.cover)await show(await this.options.cache.get(url,true),url);};
-    const url=article.previewCover||article.cover,unsettle=()=>{if(!completed&&current()){clearTimeout(timer);node.querySelector('.rss-card-body')?.classList.remove('has-cover');const media=node.querySelector<HTMLElement>('.rss-card-media');if(media)media.hidden=true;}};
-    if(url){timer=setTimeout(()=>void alternate().catch(()=>{}),700);void this.options.cache.get(url).then(src=>{if(src)return show(src,url);return alternate();}).catch(()=>alternate()).then(unsettle,unsettle);}
-    else await alternate();unsettle();
+    try{
+      const url=article.previewCover||article.cover;
+      if(url&&await show(url))return;
+      if(!current())return;
+      const alternate=await this.options.service.preview(this.live(article.id)??article,!!article.previewCover);
+      if(alternate&&alternate!==url&&await show(alternate))return;
+      if(current()){body.classList.remove('has-cover');media.hidden=true;}
+    }finally{if(node.imageJob===controller)node.imageJob=undefined;}
   }
   private meta(article:Article):string{const source=this.options.repo.state.sources.find(s=>s.id===article.sourceId)?.title??'来源';return [chineseDate(article.published),...displayIdentity(source,article.author)].join(' · ');}
   private patchActions(group:HTMLElement,article:Article,reader=false):void{
@@ -380,7 +349,7 @@ export class RssView {
       void this.options.repo.recordOpened(article.id).catch(this.report);
       return;
     }
-    this.options.translation?.releaseReader(this.selected?.id);this.reading=undefined;this.bilingual=false;this.translationError='';this.translating=false;this.translationToken++;this.scroll?.querySelector('.rss-reader-toolbar')?.remove();
+    this.stopListImages();this.leaveReader();this.options.translation?.releaseReader(this.selected?.id);this.reading=undefined;this.bilingual=false;this.translationError='';this.translating=false;this.translationToken++;this.scroll?.querySelector('.rss-reader-toolbar')?.remove();
     if(this.screen==='list'){this.listPosition=this.position();this.listScroll=this.listPosition.top;}else this.remember();this.selected=article;this.body=undefined;this.screen='reader';this.readerScroll=restoreTop;this.cancelRestore?.();this.imageObserver?.disconnect();this.imageObserver=undefined;
     const generation=++this.generation;this.content?.replaceChildren(articleBack(()=>this.back()),el('p','rss-muted','正在读取文章…'));if(this.scroll)this.scroll.scrollTop=0;
     try{
@@ -398,27 +367,32 @@ export class RssView {
     }catch(error){this.report(error);if(generation===this.generation)this.content?.replaceChildren(articleBack(()=>this.back()),el('p','rss-error','读取失败，请返回列表后重试。'));}
   }
   /** What the reader would show: identical keys mean a background update needs no re-render and causes no flicker. */
-  private readingKey(body:ArticleBody|undefined):string{const info=body?.api;return JSON.stringify([body?.html,body?.kind,body?.apiChoice,info?.rewrite?.html,info?.rewrite?.stale,info?.translation?.html,info?.error,info?.reason,info?.serviceName,info?.originalKind]);}
-  private leaveReader():void{this.options.cache.releaseReader?.();}
+  private readingKey(body:ArticleBody|undefined):string{const info=body?.api;return JSON.stringify([body?.html,body?.kind,body?.apiChoice,info?.rewrite?.html,info?.rewrite?.stale,info?.translation?.html,info?.translation?.stale,info?.error,info?.reason,info?.serviceName,info?.originalKind]);}
+  private leaveReader():void{for(const job of this.readerImages.values())job.abort();this.readerImages.clear();this.options.cache.releaseReader?.();}
   private renderReader():void{
-    const host=this.content,article=this.selected;if(!host||!article||!this.body)return;this.closeTags?.();const scroll=this.scroll?.scrollTop??this.readerScroll;this.imageObserver?.disconnect();this.imageObserver=undefined;host.replaceChildren();
+    const host=this.content,article=this.selected;if(!host||!article||!this.body)return;this.leaveReader();this.closeTags?.();const scroll=this.scroll?.scrollTop??this.readerScroll;this.imageObserver?.disconnect();this.imageObserver=undefined;host.replaceChildren();
     const toolbar=el('div','rss-reader-toolbar'),info=el('div','rss-reader-info');info.append(articleBack(()=>this.back()),this.actions(article,true));toolbar.append(info);host.append(toolbar);
     if(this.scroll)this.scroll.style.scrollPaddingTop='38px';
     const header=el('header','rss-reader-header'),heading=el('div','protyle-title rss-reader-title');header.append(heading);
     const provenance=el('p','rss-muted rss-provenance',this.meta(article));if(article.url){const link=el('a','','阅读原文 ↗');link.href=article.url;link.target='_blank';link.rel='noopener noreferrer';provenance.append(' · ',link);}header.append(provenance);
-    if(this.body.api){const info=this.body.api,versions=el('select','rss-version-select');versions.setAttribute('aria-label','正文版本');for(const [key,label]of [['rewrite',info.rewrite?.stale?'第三方 AI 整理 / 改写（早于最新原文）':'第三方 AI 整理 / 改写'],['translation','第三方中文翻译'],['original',info.originalKind]] as const){if(key!=='original'&&!info[key]?.html)continue;const option=el('option','',label);option.value=key;versions.append(option);}versions.value=this.body.apiChoice??(info.rewrite?.html?'rewrite':info.translation?.html?'translation':'original');if(!info.rewrite?.html&&!info.translation?.html){const opt=el('option','','本地中文翻译');opt.value='local';versions.prepend(opt);versions.value=this.body.apiChoice==='original'?'original':'local';}versions.onchange=()=>{this.translationToken++;this.body!.apiChoice=versions.value==='local'?undefined:versions.value as 'rewrite'|'translation'|'original';this.reading=undefined;this.renderReader();};provenance.append(' · API · '+info.serviceName+' · ',versions);if(info.error)header.append(el('p','rss-muted',info.error));}
+    if(this.body.api){const info=this.body.api,versions=el('select','rss-version-select');versions.setAttribute('aria-label','正文版本');for(const [key,label]of [['rewrite',info.rewrite?.stale?'第三方 AI 整理 / 改写（缓存版本）':'第三方 AI 整理 / 改写'],['translation',info.translation?.stale?'第三方中文翻译（缓存版本）':'第三方中文翻译'],['original',info.originalKind]] as const){if(key!=='original'&&!info[key]?.html)continue;const option=el('option','',label);option.value=key;versions.append(option);}versions.value=this.body.apiChoice??(info.rewrite?.html?'rewrite':info.translation?.html?'translation':'original');if(!info.rewrite?.html&&!info.translation?.html){const opt=el('option','','本地中文翻译');opt.value='local';versions.prepend(opt);versions.value=this.body.apiChoice==='original'?'original':'local';}versions.onchange=()=>{this.translationToken++;this.body!.apiChoice=versions.value==='local'?undefined:versions.value as 'rewrite'|'translation'|'original';this.reading=undefined;this.renderReader();};provenance.append(' · API · '+info.serviceName+' · ',versions);if(info.error)header.append(el('p','rss-muted',info.error));}
 
     const tags=el('div','rss-inline-tags'),addTag=iconButton('编辑文章标签','tag-add',()=>this.tagMenu(tags,article.id));addTag.classList.add('rss-add-tag');tags.append(el('span','rss-tag-text'),addTag);header.append(tags);host.append(header);revealContent(header);this.updateReaderTags();
-    const current=this.live(article.id)??article,cover=current.previewCover||current.cover,generation=this.generation;
-    if(cover){const hero=el('div','rss-reader-hero');host.prepend(hero);void this.options.cache.get(cover,false,true).then(async url=>{if(!url){hero.remove();return;}const img=el('img','rss-reader-cover');img.alt='文章题头图';img.decoding='async';img.src=url;try{await img.decode();}catch{hero.remove();return;}if(this.generation===generation&&hero.isConnected)hero.append(img);}).catch(()=>hero.remove());}
+    const current=this.live(article.id)??article,cover=current.previewCover||current.cover;
+    if(cover){const hero=el('div','rss-reader-hero'),img=el('img','rss-reader-cover');img.alt='文章题头图';host.prepend(hero);this.readerImage(img,cover,()=>hero.append(img),()=>hero.remove());}
     host.append(el('article','rss-reader-body b3-typography'));this.renderedParts.clear();this.renderReadingContent();
     if(this.options.translation&&!this.reading)void this.translateReading();if(this.scroll)this.scroll.scrollTop=scroll;
   }
   private decorateBody(body:HTMLElement):void{
-    this.imageObserver?.disconnect();this.imageObserver=new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){this.imageObserver?.unobserve(entry.target);const img=entry.target as HTMLImageElement;void this.options.cache.get(img.dataset.rssSrc!,false,true).then(url=>{if(url&&img.isConnected)img.src=url;else img.remove();}).catch(()=>img.remove());}},{root:this.scroll,rootMargin:'250px'});
-    body.querySelectorAll<HTMLImageElement>('img').forEach(img=>{img.onerror=()=>img.remove();if(img.dataset.rssSrc&&img.getAttribute('src'))return;img.dataset.rssSrc=img.dataset.rssSrc||img.src;img.removeAttribute('src');img.style.minHeight='70px';this.imageObserver?.observe(img);});
+    for(const [img,job] of this.readerImages)if(!img.isConnected&&!img.classList.contains('rss-reader-cover')){job.abort();this.readerImages.delete(img);}
+    this.imageObserver?.disconnect();this.imageObserver=new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){this.imageObserver?.unobserve(entry.target);const img=entry.target as HTMLImageElement;this.readerImage(img,img.dataset.rssSrc!,()=>img.style.removeProperty('min-height'),()=>img.remove());}},{root:this.scroll,rootMargin:'250px'});
+    for(const img of body.querySelectorAll<HTMLImageElement>('img[data-rss-src]'))if(!img.hasAttribute('src')&&!this.readerImages.has(img)){img.style.minHeight='70px';this.imageObserver.observe(img);}
     body.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach(h=>{h.setAttribute('data-type','NodeHeading');h.setAttribute('data-subtype',h.tagName.toLowerCase());});body.querySelectorAll('p').forEach(p=>p.setAttribute('data-type','NodeParagraph'));body.querySelectorAll('blockquote').forEach(p=>p.setAttribute('data-type','NodeBlockquote'));
     this.syncTypography();
+  }
+  private readerImage(img:HTMLImageElement,url:string,loaded:()=>void,failed:()=>void):void{
+    const controller=new AbortController();this.readerImages.set(img,controller);
+    void this.options.cache.display(img,url,controller.signal,true).then(ok=>{if(!controller.signal.aborted)(ok?loaded:failed)();},()=>{if(!controller.signal.aborted)failed();}).finally(()=>this.readerImages.delete(img));
   }
   private updateReaderTitle():void{
     const article=this.selected,heading=this.content?.querySelector('.rss-reader-title');if(!article||!heading)return;
@@ -434,15 +408,15 @@ export class RssView {
     const visible=parts.slice(start).filter(e=>e.getBoundingClientRect().top<this.scroll!.getBoundingClientRect().bottom+300);this.options.translation?.focus(this.selected.id,[...new Set([...visible,...parts.slice(start,start+6)])].map(e=>e.dataset.rssPart!));
   }
   private preserveImages(body:HTMLElement,change:()=>void):void{
-    const images=new Map<string,HTMLImageElement[]>();body.querySelectorAll<HTMLImageElement>('img').forEach(img=>{const key=img.dataset.rssSrc||img.src;images.set(key,[...(images.get(key)??[]),img]);});change();body.querySelectorAll<HTMLImageElement>('img').forEach(img=>{const existing=images.get(img.src)?.shift();if(existing&&existing!==img)img.replaceWith(existing);});
+    const images=new Map<string,HTMLImageElement[]>();body.querySelectorAll<HTMLImageElement>('img').forEach(img=>{const key=img.dataset.rssSrc||img.src;images.set(key,[...(images.get(key)??[]),img]);});change();body.querySelectorAll<HTMLImageElement>('img').forEach(img=>{const existing=images.get(img.dataset.rssSrc||img.src)?.shift();if(existing&&existing!==img)img.replaceWith(existing);});
   }
   private renderReadingContent():void{
     const article=this.selected,body=this.content?.querySelector<HTMLElement>('.rss-reader-body');if(!article||!this.body||!body)return;this.updateReaderTitle();
     if(this.options.translation&&!this.reading){body.replaceChildren(el('p','rss-muted rss-translation-status','正在读取中文缓存…'));return;}
     const anchor=this.readingAnchor(),key=(this.reading?.plan.fingerprint??'original')+':'+this.bilingual;
-    if(body.dataset.plan!==key){this.preserveImages(body,()=>{body.innerHTML=readerHtml(this.reading?.plan.needed?translatedContent(this.reading,this.bilingual).html:safeHtml(this.reading?.plan.html??this.body!.html,article.url));});body.dataset.plan=key;this.renderedParts=new Map(Object.entries(this.reading?.cache.parts??{}));}
+    if(body.dataset.plan!==key){this.preserveImages(body,()=>{body.innerHTML=readerHtml(this.reading?.plan.needed?translatedContent(this.reading,this.bilingual).html:safeHtml(this.reading?.plan.html??this.body!.html,article.url),true);});body.dataset.plan=key;this.renderedParts=new Map(Object.entries(this.reading?.cache.parts??{}));}
     else if(this.reading)for(const [id,value] of Object.entries(this.reading.cache.parts)){
-      if(this.renderedParts.get(id)===value)continue;for(const part of body.querySelectorAll<HTMLElement>(`[data-rss-part="${id}"]`)){if(part.closest('.rss-original-block'))continue;this.preserveImages(part,()=>{part.innerHTML=readerHtml(value);});part.classList.remove('rss-translation-pending');part.style.removeProperty('min-height');}this.renderedParts.set(id,value);
+      if(this.renderedParts.get(id)===value)continue;for(const part of body.querySelectorAll<HTMLElement>(`[data-rss-part="${id}"]`)){if(part.closest('.rss-original-block'))continue;this.preserveImages(part,()=>{part.innerHTML=readerHtml(value,true);});part.classList.remove('rss-translation-pending');part.style.removeProperty('min-height');}this.renderedParts.set(id,value);
     }
     this.decorateBody(body);let status=body.querySelector<HTMLElement>(':scope > .rss-reader-status');
     const complete=!this.reading?.plan.needed||this.reading.cache.state==='ready';
@@ -463,14 +437,14 @@ export class RssView {
     if(this.closeTags){this.closeTags();return;}
     const controller=new AbortController(),menu=el('div','rss-tag-menu'),search=input('搜索或新建文章标签'),choices=el('div','rss-tag-choices');menu.setAttribute('role','dialog');menu.setAttribute('aria-label','文章标签');menu.append(search.wrap,choices);anchor.append(menu);revealContent(menu);anchor.classList.add('rss-tags-open');
     const close=()=>{controller.abort();dismissContent(menu);anchor.classList.remove('rss-tags-open');this.closeTags=undefined;anchor.querySelector<HTMLButtonElement>('.rss-add-tag')?.focus({preventScroll:true});};this.closeTags=close;
-    const change=async(tag:string,remove=false)=>{await this.options.repo.update(s=>{const article=s.articles.find(a=>a.id===id);if(!article)throw Error('文章已不存在。');article.tags=remove?article.tags.filter(t=>t!==tag):[...new Set([...article.tags,tag])];if(!remove)s.tags=[...new Set([...s.tags,tag])];});if(menu.isConnected){render();search.field.focus();}};
+    const change=async(tag:string,remove=false)=>{await this.options.repo.update(s=>{const article=s.articles.find(a=>a.id===id);if(!article)throw Error('文章已不存在。');const tags=article.personalTags??(article.api?article.tags:[]);article.personalTags=remove?tags.filter(t=>t!==tag):[...new Set([...tags,tag])];article.tags=remove?article.tags.filter(t=>t!==tag):[...new Set([...article.tags,tag])];if(!remove)s.tags=[...new Set([...s.tags,tag])];},{articleTags:true});if(menu.isConnected){render();search.field.focus();}};
     const render=()=>{choices.replaceChildren();const selected=this.live(id)?.tags??[],query=search.field.value.trim(),available=this.options.repo.state.tags.filter(t=>t.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
       for(const tag of [...selected,...available.filter(t=>!selected.includes(t))]){const b=button(`${selected.includes(tag)?'✓ ':''}${tag}`,()=>void action(b,()=>change(tag,selected.includes(tag)),this.report),'rss-tag-choice');b.setAttribute('aria-pressed',String(selected.includes(tag)));b.title=selected.includes(tag)?`移除 ${tag}`:`添加 ${tag}`;choices.append(b);}
       if(query&&!this.options.repo.state.tags.includes(query)){const create=button(`新建并添加「${query}」`,()=>void action(create,()=>change(query),this.report),'rss-tag-choice');choices.append(create);}
     };search.field.addEventListener('input',render);search.field.addEventListener('keydown',event=>{if(event.key==='Enter'&&!event.isComposing){event.preventDefault();const tag=search.field.value.trim();if(tag)void change(this.options.repo.state.tags.find(t=>t.toLocaleLowerCase()===tag.toLocaleLowerCase())??tag).catch(this.report);}});
     document.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();event.stopImmediatePropagation();close();}},{capture:true,signal:controller.signal});document.addEventListener('pointerdown',event=>{if(!anchor.contains(event.target as Node))close();},{signal:controller.signal});render();search.field.focus();
   }
-  private back():void{this.leaveReader();this.remember();this.options.translation?.releaseReader(this.selected?.id);this.readerScroll=this.scroll?.scrollTop??this.readerScroll;this.screen='list';++this.generation;for(const node of this.cardNodes.values())node.started=false;this.renderList();}
+  private back():void{this.leaveReader();this.remember();this.options.translation?.releaseReader(this.selected?.id);this.readerScroll=this.scroll?.scrollTop??this.readerScroll;this.screen='list';++this.generation;for(const node of this.cardNodes.values())if(!node.querySelector('.rss-cover'))node.started=false;this.renderList();}
   settings():void{
     this.closeTags?.();
     if(this.closeSettings)return;if(!this.content){this.settingsRequested=true;return;}this.settingsRequested=false;
